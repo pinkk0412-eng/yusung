@@ -5,7 +5,7 @@
  * 한 번 운행 = [출발] 사진·키로수 보내기 → [도착] 사진·키로수 보내기 (같은 운행 id 로 PC 가 한 줄로 합침)
  * 신호가 없으면 휴대폰에 모아 두었다가 앱을 다시 열거나 인터넷이 연결되면 다시 보냄. */
 'use strict';
-const C_VER = '2026.12.10';
+const C_VER = '2026.12.10c';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad2 = n => String(n).padStart(2, '0');
@@ -33,8 +33,9 @@ function parseKey(text) {
 }
 let cfg = lsGet('ysc.cfg', null);
 let me = lsGet('ysc.me', { name: '', car: '', work: '부동산 영업', keep: true });
+if (!Array.isArray(me.extra)) me.extra = [];   // 목록에 없어 직접 적은 차량 (PC 가 이름으로 맞춤 — 링크를 다시 안 받아도 됨)
 let trip = lsGet('ysc.trip', null);   // 출발을 보내고 아직 도착을 안 보낸 운행
-const S = { page: 'main', busy: false, photo: null, f: {}, linkBad: lsGet('ysc.bad', false), net: false, q: 0, pasteErr: '' };
+const S = { mode: '', page: 'main', busy: false, photo: null, f: {}, linkBad: lsGet('ysc.bad', false), net: false, q: 0, pasteErr: '' };
 function adoptHash() {
   const h = location.hash; if (!/k=/.test(h)) return;
   if (h === lsGet('ysc.hash', '')) return;
@@ -44,11 +45,12 @@ function adoptHash() {
 }
 function setCfg(k) {
   cfg = k; TOK = null; lsSet('ysc.cfg', k); S.linkBad = false; lsSet('ysc.bad', false);
-  if (!k.c.some(x => x[0] === me.car)) { me.car = k.c.length === 1 ? k.c[0][0] : ''; saveMe(); }
+  if (!k.c.some(x => x[0] === me.car) && !/^n:/.test(me.car || '')) { me.car = k.c.length === 1 ? k.c[0][0] : ''; saveMe(); }
+  me.extra = me.extra.filter(n => !k.c.some(x => x[1] === n)); saveMe();   // 새 링크에 들어온 차량은 직접 적은 목록에서 뺌
 }
 const saveMe = () => lsSet('ysc.me', me);
 const saveTrip = () => lsSet('ysc.trip', trip);
-const carName = id => ((cfg && cfg.c.find(x => x[0] === id)) || [, ''])[1];
+const carName = id => (/^n:/.test(id || '') ? id.slice(2) : ((cfg && cfg.c.find(x => x[0] === id)) || [, ''])[1]);
 
 /* ---------- 보낼 사진 모아 두기 (IndexedDB) ---------- */
 const qdb = {
@@ -149,38 +151,47 @@ function keepCopy(file, name) {
 /* ---------- 보내기 ---------- */
 const stamp = () => { const d = new Date(); return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`; };
 const rand = () => Math.random().toString(36).slice(2, 8);
-function readForm() { ['rider', 'dest', 'work', 'driver', 'km'].forEach(k => { const el = $('#f_' + k); if (el) S.f[k] = el.value; }); const c = $('#f_car'); if (c) { me.car = c.value; saveMe(); } }
+function readForm() { ['rider', 'dest', 'work', 'driver', 'km', 'carNew'].forEach(k => { const el = $('#f_' + k); if (el) S.f[k] = el.value; }); const c = $('#f_car'); if (c) { me.car = c.value; saveMe(); } }
+const mineTrip = () => !!trip && me.car === (trip.key || trip.car);   // 고른 차량이 이 휴대폰에서 보낸 출발과 같음 → 그 운행에 바로 붙임
 async function send(step) {
   if (S.busy) return;
   readForm();
   const f = S.f, km = kmOf(f.km), ph = S.photo;
-  if (step === 'start' && !me.car) { toast('차량을 고르세요.'); return; }
-  if (step === 'start' && !String(f.driver || '').trim()) { toast('운전자를 적어 주세요.'); return; }
+  if (!me.car) { toast('차량을 고르세요.'); return; }
+  if (me.car === '__new') {
+    const n = String(f.carNew || '').trim(); if (!n) { toast('차량 이름이나 번호를 적어 주세요. (예: 레이2호 1234)'); return; }
+    me.car = 'n:' + n; me.extra = [n, ...me.extra.filter(x => x !== n)].slice(0, 10); S.f.carNew = ''; saveMe();
+  }
+  if (!String(f.driver || '').trim()) { toast('운전자를 적어 주세요.'); return; }
   if (!km) { toast('계기판 키로수를 적어 주세요.'); return; }
   if (!ph) { toast('계기판 사진을 찍어 주세요.'); return; }
-  if (step === 'end' && km < trip.km0 && !confirm(`도착 키로수(${fmt(km)})가 출발(${fmt(trip.km0)})보다 작습니다. 그대로 보낼까요?`)) return;
+  const own = step === 'end' && mineTrip();
+  if (own && km < trip.km0 && !confirm(`도착 키로수(${fmt(km)})가 출발(${fmt(trip.km0)})보다 작습니다. 그대로 보낼까요?`)) return;
+  if (step === 'start' && trip && !confirm(`이 휴대폰에서 보낸 출발(${trip.carName} ${trip.date} ${trip.time})이 아직 도착 전입니다.\n새 출발을 보낼까요? (그 운행의 도착은 [도착]에서 누구든 보낼 수 있습니다)`)) return;
   const now = new Date(), shot = ph.shotAt ? new Date(ph.shotAt.replace(' ', 'T')) : now;
-  const car = step === 'start' ? me.car : trip.car, cname = carName(car) || (trip && trip.carName) || '';
+  const car = /^n:/.test(me.car) ? '' : me.car, cname = carName(me.car) || '';
   if (me.keep) keepCopy(ph.file, `차량_${ph.shotAt.replace(/[-: ]/g, '').slice(0, 12)}_${step === 'start' ? '출발' : '도착'}_${cname.replace(/[\\/:*?"<>|]/g, '')}.jpg`);
   S.busy = true; render();
+  const val = k => String(f[k] || '').trim(), id = `${stamp()}_${rand()}`;
+  let t;
   if (step === 'start') {
-    trip = { id: `${stamp()}_${rand()}`, car, carName: cname, driver: f.driver.trim(), rider: (f.rider || '').trim(), dest: (f.dest || '').trim(), work: (f.work || '').trim(), km0: km, date: ymd(shot), time: hm(shot) };
-    me.work = trip.work; if (!me.name) me.name = trip.driver; saveMe();
-  } else { trip.rider = (f.rider || '').trim(); trip.dest = (f.dest || '').trim(); trip.work = (f.work || '').trim(); }
-  const id = `${stamp()}_${rand()}`;
+    t = trip = { id: `${stamp()}_${rand()}`, key: me.car, car, carName: cname, driver: val('driver'), rider: val('rider'), dest: val('dest'), work: val('work'), km0: km, date: ymd(shot), time: hm(shot) };
+    me.work = t.work; saveMe();
+  } else if (own) { t = trip; Object.assign(t, { rider: val('rider'), dest: val('dest'), work: val('work') }); }
+  else t = { id: `e_${id}`, car, carName: cname, driver: val('driver'), rider: val('rider'), dest: val('dest'), work: val('work'), km0: 0, date: ymd(shot), time: hm(shot) };   // 다른 사람이 출발을 보낸 운행 → PC 가 그 차량의 도착 안 된 출발에 붙임
   try {
     const { blob, ext } = await prepPhoto(ph.file);
-    const meta = { v: 1, kind: 'car', l: cfg.l, site: cfg.s[0] ? cfg.s[0][0] : '', step, trip: trip.id, car, carName: cname, date: trip.date, time: trip.time,
-      driver: trip.driver, rider: trip.rider, dest: trip.dest, work: trip.work, km, shotAt: ph.shotAt, shotSrc: ph.shotSrc, at: now.toISOString(), by: me.name, ext };
+    const meta = { v: 1, kind: 'car', l: cfg.l, site: cfg.s[0] ? cfg.s[0][0] : '', step, trip: t.id, car, carName: cname, date: step === 'end' ? ymd(shot) : t.date, time: step === 'end' ? hm(shot) : t.time,
+      driver: t.driver, rider: t.rider, dest: t.dest, work: t.work, km, shotAt: ph.shotAt, shotSrc: ph.shotSrc, at: now.toISOString(), by: me.name, ext };
     await qdb.add({ id, blob, meta });
   } catch (e) { S.busy = false; toast('사진을 저장하지 못했습니다: ' + e.message); render(); return; }
   const log = lsGet('ysc.log', []);
-  if (step === 'start') log.unshift({ trip: trip.id, date: trip.date, car: cname, km0: km, km1: 0, ok: 0, n: 1 });
-  else { const lg = log.find(x => x.trip === trip.id); if (lg) { lg.km1 = km; lg.n = 2; } else log.unshift({ trip: trip.id, date: trip.date, car: cname, km0: trip.km0, km1: km, ok: 0, n: 1 }); }
+  if (step === 'start') log.unshift({ trip: t.id, date: t.date, car: cname, km0: km, km1: 0, ok: 0, n: 1 });
+  else { const lg = own && log.find(x => x.trip === t.id); if (lg) { lg.km1 = km; lg.n = 2; } else log.unshift({ trip: t.id, date: ymd(shot), car: cname, km0: own ? t.km0 : 0, km1: km, ok: 0, n: 1 }); }
   lsSet('ysc.log', log.slice(0, 30));
-  if (step === 'start') saveTrip(); else { trip = null; saveTrip(); }
-  URL.revokeObjectURL(ph.url); S.photo = null; S.f = {}; S.busy = false; render();
-  toast(step === 'start' ? '출발을 기록했습니다. 도착하면 [도착]을 보내세요.' : '도착을 기록했습니다.');
+  if (step === 'start') saveTrip(); else if (own) { trip = null; saveTrip(); }
+  URL.revokeObjectURL(ph.url); S.photo = null; S.f = {}; S.busy = false; S.mode = ''; render();
+  toast(step === 'start' ? '출발을 기록했습니다. 도착은 [도착]에서 보내세요. (다른 사람이 보내도 됩니다)' : '도착을 기록했습니다.');
   await flushQ(true);
 }
 const SEND_PAR = 2;
@@ -234,39 +245,32 @@ const shotHtml = () => (S.photo ? `<div class="shot"><img src="${S.photo.url}" a
 const photoBtns = () => `<button class="btn ${S.photo ? '' : 'big'}" id="camBtn" type="button" style="margin-top:12px">📷 계기판 ${S.photo ? '다시 찍기' : '사진 찍기'}</button>${shotHtml()}
   <button class="lnk" id="picBtn" type="button">사진첩에서 고르기</button>`;
 const keepBox = () => `<label class="chk"><input type="checkbox" id="keepIn" ${me.keep ? 'checked' : ''}> 보낼 때 이 휴대폰에도 사진 저장${IS_IOS ? ' (공유 창에서 [이미지 저장])' : ''}</label>`;
-function departView() {
-  const f = S.f, cars = cfg.c;
-  return `<div class="card"><h2>출발</h2>
-    <label>차량</label>${cars.length === 1 ? `<input value="${esc(cars[0][1])}" disabled><input type="hidden" id="f_car" value="${esc(cars[0][0])}">`
-      : `<select id="f_car"><option value="">— 차량 고르기 —</option>${cars.map(([id, n]) => `<option value="${esc(id)}" ${id === me.car ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`}
-    <label>운전자</label><input id="f_driver" value="${esc(f.driver ?? me.name)}">
-    <label>동승자</label><input id="f_rider" value="${esc(f.rider || '')}" placeholder="없으면 비워 두기">
-    <label>행선지</label><input id="f_dest" value="${esc(f.dest || '')}" placeholder="예: 민락동 부동산">
-    <label>업무내용</label><input id="f_work" value="${esc(f.work ?? me.work)}">
-    <label>출발 키로수 (계기판 누적 km)</label><input id="f_km" class="km" inputmode="numeric" value="${esc(f.km || '')}" placeholder="예: 47262">
+function formView(step) {   // 출발·도착 같은 칸 — 도착은 누구든 보낼 수 있음 (이 휴대폰에서 보낸 출발과 같은 차량이면 그 운행에 바로 붙음)
+  const f = S.f, cars = cfg.c, end = step === 'end', own = end && mineTrip(), t = own ? trip : {}, km = kmOf(f.km);
+  return `${trip && !own ? `<div class="note info">이 휴대폰에서 보낸 출발: ${esc(trip.carName)} ${esc(trip.date.slice(5).replace('-', '/'))} ${esc(trip.time)} · ${fmt(trip.km0)} km${end ? '' : ' — 도착은 [도착]에서'}</div>` : ''}
+    <div class="card"><h2>${end ? '도착' : '출발'}</h2>
+    ${own ? `<div class="sum"><b>출발</b><span>${esc(t.date)} ${esc(t.time)} · ${fmt(t.km0)} km</span><b>운전자</b><span>${esc(t.driver)}</span></div>` : ''}
+    <label>차량</label><select id="f_car"><option value="">— 차량 고르기 —</option>${[...cars, ...me.extra.map(n => ['n:' + n, n])].map(([id, n]) => `<option value="${esc(id)}" ${id === me.car ? 'selected' : ''}>${esc(n)}</option>`).join('')}<option value="__new" ${me.car === '__new' ? 'selected' : ''}>＋ 목록에 없는 차량 (직접 적기)</option></select>
+    ${me.car === '__new' ? `<input id="f_carNew" value="${esc(f.carNew || '')}" placeholder="차량 이름·번호 (예: 레이2호 1234)" style="margin-top:6px">` : ''}
+    <label>운전자</label><input id="f_driver" value="${esc(f.driver ?? (t.driver || me.name))}">
+    <label>동승자</label><input id="f_rider" value="${esc(f.rider ?? (t.rider || ''))}" placeholder="없으면 비워 두기">
+    <label>행선지</label><input id="f_dest" value="${esc(f.dest ?? (t.dest || ''))}" placeholder="예: 민락동 부동산">
+    <label>업무내용</label><input id="f_work" value="${esc(f.work ?? (t.work || me.work))}">
+    <label>${end ? '도착' : '출발'} 키로수 (계기판 누적 km)</label><input id="f_km" class="km" inputmode="numeric" value="${esc(f.km || '')}" placeholder="${own ? `출발 ${fmt(t.km0)}` : '예: 47262'}">
+    ${own ? `<div class="dist" id="distOut">${km > t.km0 ? `운행거리 ${fmt(km - t.km0)} km` : ''}</div>` : ''}
     ${photoBtns()}${keepBox()}
-    <button class="btn pri big" id="sendBtn" type="button" ${S.busy ? 'disabled' : ''} style="margin-top:12px">출발 보내기</button></div>`;
+    <button class="btn pri big" id="sendBtn" type="button" ${S.busy ? 'disabled' : ''} style="margin-top:12px">${end ? '도착' : '출발'} 보내기</button>
+    ${trip && end ? '<button class="lnk" id="dropTrip" type="button">이 휴대폰의 출발 기록 지우기 (잘못 보낸 때)</button>' : ''}</div>`;
 }
-function arriveView() {
-  const f = S.f, t = trip, km = kmOf(f.km);
-  return `<div class="card"><h2>운행 중</h2><div class="sum"><b>차량</b><span>${esc(t.carName)}</span><b>출발</b><span>${esc(t.date)} ${esc(t.time)} · ${fmt(t.km0)} km</span><b>운전자</b><span>${esc(t.driver)}</span></div></div>
-    <div class="card"><h2>도착</h2>
-    <label>동승자</label><input id="f_rider" value="${esc(f.rider ?? t.rider)}">
-    <label>행선지</label><input id="f_dest" value="${esc(f.dest ?? t.dest)}">
-    <label>업무내용</label><input id="f_work" value="${esc(f.work ?? t.work)}">
-    <label>도착 키로수 (계기판 누적 km)</label><input id="f_km" class="km" inputmode="numeric" value="${esc(f.km || '')}" placeholder="출발 ${fmt(t.km0)}">
-    <div class="dist" id="distOut">${km > t.km0 ? `운행거리 ${fmt(km - t.km0)} km` : ''}</div>
-    ${photoBtns()}${keepBox()}
-    <button class="btn pri big" id="sendBtn" type="button" ${S.busy ? 'disabled' : ''} style="margin-top:12px">도착 보내기</button>
-    <button class="lnk" id="dropTrip" type="button">출발 기록 지우기 (잘못 보낸 때)</button></div>`;
-}
+const curMode = () => S.mode || (trip ? 'end' : 'start');
 function mainView() {
   const log = lsGet('ysc.log', []);
   return `${S.linkBad ? '<div class="note bad">설치 링크가 막혔습니다. 경리에게 새 링크를 받아 열어 주세요.</div>' : ''}
     ${S.q ? `<div class="note warn">보내지 못한 사진 ${S.q}장이 휴대폰에 있습니다.<button class="btn" id="retryBtn" type="button">지금 다시 보내기</button></div>` : ''}
     <div class="note info ${busyT ? '' : 'hide'}" id="sendNote">${esc(busyT)}</div>
-    ${trip ? arriveView() : departView()}
-    ${log.length ? `<div class="card"><h2>최근 운행</h2><ul class="log">${log.slice(0, 10).map(x => `<li><span>${esc(x.date.slice(5).replace('-', '/'))} ${esc(x.car)} · ${fmt(x.km0)}${x.km1 ? ` → ${fmt(x.km1)} (${fmt(x.km1 - x.km0)}km)` : ' 출발'}</span>
+    <div class="seg"><button class="btn ${curMode() === 'start' ? 'pri' : ''}" id="modeS" type="button">출발</button><button class="btn ${curMode() === 'end' ? 'pri' : ''}" id="modeE" type="button">도착</button></div>
+    ${formView(curMode())}
+    ${log.length ? `<div class="card"><h2>최근 운행</h2><ul class="log">${log.slice(0, 10).map(x => `<li><span>${esc(x.date.slice(5).replace('-', '/'))} ${esc(x.car)} · ${x.km0 ? fmt(x.km0) : ''}${x.km1 ? `${x.km0 ? ' → ' : '도착 '}${fmt(x.km1)}${x.km0 ? ` (${fmt(x.km1 - x.km0)}km)` : ''}` : ' 출발'}</span>
       <b style="white-space:nowrap;color:${x.ok >= x.n ? 'var(--ok)' : 'var(--warn)'}">${x.ok >= x.n ? '✓ 보냄' : '대기'}</b></li>`).join('')}</ul></div>` : ''}`;
 }
 function settingsView() {
@@ -288,11 +292,14 @@ function bind() {
   on('backBtn', () => { S.page = 'main'; render(); });
   on('camBtn', () => { readForm(); const i = $('#camIn'); i.value = ''; i.click(); });
   on('picBtn', () => { readForm(); const i = $('#picIn'); i.value = ''; i.click(); });
-  on('sendBtn', () => send(trip ? 'end' : 'start'));
+  on('sendBtn', () => send(curMode()));
+  on('modeS', () => { readForm(); S.mode = 'start'; S.f.km = ''; render(); });
+  on('modeE', () => { readForm(); S.mode = 'end'; S.f.km = ''; if (trip) { me.car = trip.key || trip.car; saveMe(); } render(); });
   on('retryBtn', () => flushQ(true));
   on('dropTrip', () => { if (!confirm('출발 기록을 지울까요? (이미 보낸 출발 사진은 경리 PC에서 지워야 합니다)')) return; trip = null; saveTrip(); S.f = {}; render(); });
   const keep = $('#keepIn'); if (keep) keep.onchange = () => { me.keep = keep.checked; saveMe(); };
-  const km = $('#f_km'), dist = $('#distOut'); if (km && dist && trip) km.oninput = () => { const v = kmOf(km.value); dist.textContent = v > trip.km0 ? `운행거리 ${fmt(v - trip.km0)} km` : ''; };
+  const cs = $('#f_car'); if (cs) cs.onchange = () => { readForm(); render(); if (cs.value === '__new') { const n = $('#f_carNew'); if (n) n.focus(); } };
+  const km = $('#f_km'), dist = $('#distOut'); if (km && dist && mineTrip()) km.oninput = () => { const v = kmOf(km.value); dist.textContent = v > trip.km0 ? `운행거리 ${fmt(v - trip.km0)} km` : ''; };
 }
 $('#menuBtn').onclick = () => { readForm(); S.page = S.page === 'set' ? 'main' : 'set'; render(); };
 $('#camIn').onchange = e => takePhoto(e.target.files[0]);
