@@ -1063,3 +1063,101 @@ table.t select.pm-st.st-etc,table.t select.pm-st.st-etc:hover,table.t select.pm-
 table.t select.pm-st option{background:#fff;color:#222;font-weight:400;text-align:left}
 /* 품의서 대장: 표 머리글 틀고정 (위 막대 바로 아래에 붙음) */
 table.t.pm-list thead th{z-index:4}
+
+/* ===== 기안품의서 작성기 (14_pumui.js .pw) — 연노랑 = 입력 칸 · 연파랑 = 자동 칸 ===== */
+.pw{--pw-in:#fffbe8;--pw-auto:#dfeafb;--pw-grid:#e1e6ee;--pw-hd:#f3f5f8}
+.pw .in{background:var(--pw-in)}
+.pw .auto{background:var(--pw-auto)}
+.pw-tabs{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin:4px 0 12px}
+.pw-legend{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+.pw-legend i{display:inline-block;width:12px;height:12px;border:1px solid var(--line);vertical-align:-2px}
+.pw-curdoc{margin-left:auto}
+.pw-help{color:var(--muted);font-size:12.5px;line-height:1.7;margin:8px 0}
+.pw-page{width:210mm;max-width:100%;min-height:270mm;background:#fff;margin:0 0 14px;padding:12mm 11mm;box-shadow:0 1px 4px rgba(0,0,0,.12);color:#000;font-size:10pt}
+.pw-page input,.pw-page select,.pw-page textarea{border:none;background:transparent;width:100%;padding:1px 0;font:inherit;color:inherit;outline:none}
+.pw-page textarea{resize:vertical;line-height:1.75;display:block;min-height:3.5em}
+.pw-page select{cursor:pointer}
+.pw-page td.in:focus-within,.pw-page div.in:focus-within{box-shadow:inset 0 0 0 2px var(--accent)}
+.pw-page ::placeholder{color:#9aa5b5}
+.pw-head{display:flex;align-items:center;gap:10px;margin-bottom:4mm}
+.pw-head img{height:11mm;width:30mm;object-fit:contain;object-position:left}
+.pw-title{flex:1;text-align:center;font-size:20pt;font-weight:700;letter-spacing:10pt}
+.pw-ap{border-collapse:collapse;font-size:9pt}
+.pw-ap th,.pw-ap td{border:1px solid #000;padding:1mm 2mm;text-align:center;min-width:15mm}
+.pw-ap td{height:12mm;vertical-align:bottom}
+.pw-ap .pw-gy{min-width:6mm;background:#f2f2f2}
+.pw-t{width:100%;border-collapse:collapse;table-layout:fixed}
+.pw-t th,.pw-t td{border:1px solid #000;padding:1.5mm 2mm;vertical-align:middle}
+.pw-t th{background:#f2f2f2;font-weight:600;text-align:center;white-space:nowrap}
+.pw-t .c,.pw-t .c input{text-align:center}
+.pw-nol{display:inline-flex;align-items:center;gap:3px;margin-left:8px;padding:0 4px;border-radius:3px;font-size:9pt;color:#555}
+.pw-nol input{width:34px!important;text-align:center}
+.pw-sg{float:right;color:#555;font-size:9pt}
+.pw-sec{margin-top:5mm}
+.pw-sec h3{font-size:10.5pt;margin:0 0 2mm;font-weight:700}
+.pw-tip{font-weight:400;font-size:8.5pt;color:var(--accent);margin-left:6px}
+.pw-body{margin-left:5mm;padding:1mm 2mm}
+.pw-lead{padding:0 1mm;line-height:1.75}
+.pw-in{margin-left:3mm}
+.pw-noteln{margin-top:1.5mm;padding:0 1mm;font-size:9pt;display:flex;gap:4px;align-items:center;white-space:nowrap}
+.pw-empty{padding:3mm;color:var(--muted);font-size:9pt}
+.pw-unit{text-align:right;font-size:8.5pt;margin-bottom:1mm}
+.pw-d{width:100%;border-collapse:collapse;font-size:9pt}
+.pw-d th,.pw-d td{border:1px solid #000;padding:1.2mm 1.5mm}
+.pw-d th{background:#eef3fa;font-weight:600;text-align:center}
+.pw-d td.n{text-align:right;white-space:nowrap}
+.pw-d td.c{text-align:center}
+.pw-d tr.sum td{background:#f7f7f7;font-weight:600}
+.pw-a{width:100%;border-collapse:collapse;font-size:9pt;table-layout:fixed}
+.pw-a th,.pw-a td{border:1px solid #000;padding:1.2mm 1.5mm}
+.pw-a th{background:#f2f2f2;font-weight:600}
+.pw-a td.c select{text-align:center;text-align-last:center;font-weight:700}
+/* 세부내역 = 엑셀 격자 */
+.pw .gtool{display:flex;gap:6px;align-items:center;margin-bottom:8px;flex-wrap:wrap}
+.pw .gtool .grow{flex:1}
+.pw-gwrap{background:#fff;border:1px solid var(--line);overflow:auto;max-height:calc(100vh - 300px)}
+.pw-xg{border-collapse:collapse}
+.pw-xg th,.pw-xg td{border:1px solid var(--pw-grid);padding:0;height:26px}
+.pw-xg thead th{background:var(--pw-hd);color:var(--muted);font-weight:400;font-size:11px;position:sticky;top:0;z-index:2;min-width:40px}
+.pw-xg td.rn{background:var(--pw-hd);color:var(--muted);font-size:11px;text-align:center;width:36px;min-width:36px;position:sticky;left:0;cursor:pointer;z-index:1}
+.pw-xg td.rn.sel{background:var(--accent-soft);color:var(--accent);font-weight:700}
+.pw-xg input{border:none;outline:none;background:transparent;width:100%;height:25px;padding:0 6px;min-width:84px;font:inherit;font-size:13px}
+.pw-xg tr.hdr input{font-weight:700;text-align:center;background:#f7f9fc}
+.pw-xg td:focus-within{box-shadow:inset 0 0 0 2px var(--accent)}
+.pw-xg input.n{text-align:right}
+.pw-xg td.auto{background:#d4e4fb}
+.pw-xg td.auto input{color:#1d4f9c;font-weight:700}
+.pw-xg tfoot td{background:#e6effc;color:#1d4f9c;font-weight:600;padding:0 6px;font-size:13px}
+.pw-xg tfoot td.n{text-align:right}
+.pw-xg tfoot td.lab{text-align:center}
+/* 기본정보 */
+.pw-info{background:#fff;border:1px solid var(--line);max-width:760px}
+.pw-info table{border-collapse:collapse;width:100%}
+.pw-info th,.pw-info td{border:1px solid var(--pw-grid);padding:6px 9px;text-align:left}
+.pw-info th{background:var(--pw-hd);width:220px;font-weight:500}
+.pw-info td input{border:none;background:transparent;width:100%;outline:none;font:inherit}
+.pw-info td.pw-2{display:flex;gap:6px}
+.pw-info td.pw-2 input:first-child{width:40%;border-right:1px solid var(--pw-grid)}
+.pw-jbar{display:flex;gap:16px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:13px}
+.pw-jprev{max-height:none;max-width:1100px}
+.pw-att{display:flex;align-items:center;gap:3px}
+.pw-att>span,.pw-att>input{flex:1;min-width:0}
+.pw-x{border:none;background:none;color:#b3b9c4;cursor:pointer;padding:0 2px;font-size:11px;line-height:1}
+.pw-x:hover{color:var(--bad)}
+.pw-lead{display:flex;align-items:center;gap:6px}
+.pw-lead input{flex:1}
+/* 세부내역 표 — 엑셀처럼 범위 선택 (14b) */
+.pw-xg{user-select:none}
+.pw-xg input{user-select:text}
+.pw-xg td.pw-s{background:#eceef3!important;box-shadow:inset 0 0 0 1px #8fa6d6}
+.pw-xg td.pw-s input{background:transparent}
+.pw-xg thead th[data-gcol],.pw-xg td.rn{cursor:pointer}
+.pw-xg thead th[data-gcol]:hover,.pw-xg td.rn:hover{background:#e8eefb}
+.pw-xg thead th.sel{background:var(--accent-soft);color:var(--accent);font-weight:700}
+.pw-xg th.pw-all{cursor:pointer;min-width:36px}
+.pw-gsep{display:inline-block;width:1px;height:18px;background:var(--line);margin:0 4px}
+.pw-menu{min-width:210px}
+.pw-menu button{display:flex;justify-content:space-between;gap:16px}
+.pw-menu button small{color:var(--muted)}
+.pw-menu button.danger{color:var(--bad)}
+.pw-menu hr{border:0;border-top:1px solid var(--line);margin:4px 2px}

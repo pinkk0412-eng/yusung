@@ -4,22 +4,19 @@
 
 
 /* ================= 설정 ================= */
-/* 11/27 설정을 메뉴 둘로: [현장 설정](settings) = 이 현장에만 / [프로그램 설정](appset) = 모든 현장·이 PC · 현장 철수는 따로 메뉴(close)
+/* 설정 메뉴 둘: [현장 설정](settings) = 이 현장에만 / [프로그램 설정](appset) = 모든 현장·이 PC
    [키, 탭 이름, 적용 범위 꼬리표] — 05 render 가 setSub 에 맞춰 탭을 바꿈 */
-const SET_SECS = [['site', '현장 정보·결재', '이 현장'], ['staff', '직원·카드', '이 현장'], ['sec', '관리자 잠금', '이 현장'], ['rule', '정산 기한·원천세', '모든 현장'], ['ai', '영수증 AI', '이 PC'], ['mb', '휴대폰 앱', '이 PC'], ['data', '현장·데이터 관리', '모든 현장']];
-const SET_APP = ['rule', 'ai', 'mb', 'data'];
+const SET_SECS = [['site', '현장 정보·결재', '이 현장'], ['staff', '직원·카드', '이 현장'], ['ai', 'Claude AI', '이 PC'], ['mb', '휴대폰 앱', '이 PC'], ['data', '현장·데이터 관리', '모든 현장']];
+const SET_APP = ['ai', 'mb', 'data'];
 function viewSettings() {
   const app = state.tab === 'appset', secs = SET_SECS.filter(x => SET_APP.includes(x[0]) === app);
   const parts = settingsHtml().split(/<!--S:(\w+)-->/), by = {};
   const cur = secs.some(x => x[0] === state.setSub) ? state.setSub : secs[0][0];
   for (let i = 1; i < parts.length; i += 2) by[parts[i]] = (by[parts[i]] || '') + parts[i + 1];
-  return `${pageHead(app ? '프로그램 설정' : `현장 설정 — ${esc(site().name)}현장`, app ? '모든 현장에 같이 쓰는 값 · 이 PC에만 저장되는 값' : '이 현장에만 적용되는 값')}<div class="subtabs setnav">${secs.map(([k, l, sc]) => `<button class="${k === cur ? 'active' : ''}" data-act="setSub" data-v="${k}">${l}${k === 'sec' && secOn() ? (isAdmin() ? ' 🔓' : ' 🔒') : ''} <span class="set-sc">${sc}</span></button>`).join('')}</div>${by[cur] || ''}`;
-}
-function viewClose() {   // 현장 철수 체크리스트 (13 closePanel) — 설정이 아니라 업무 목록이라 메뉴로
-  return `${pageHead(`현장 철수 — ${esc(site().name)}현장`, '카드 폐기·반납, 전도금 통장·도장, 보증금 회수, 해지, 집기 반납 …')}${closePanel(site())}`;
+  return `${pageHead(app ? '프로그램 설정' : `현장 설정 — ${esc(site().name)}현장`, app ? '모든 현장에 같이 쓰는 값 · 이 PC에만 저장되는 값' : '이 현장에만 적용되는 값')}<div class="subtabs setnav">${secs.map(([k, l, sc]) => `<button class="${k === cur ? 'active' : ''}" data-act="setSub" data-v="${k}">${l} <span class="set-sc">${sc}</span></button>`).join('')}</div>${by[cur] || ''}`;
 }
 function settingsHtml() {
-  const s = site(), st = db.settings;
+  const s = site();
   const cards = siteCards(), staff = siteStaff(true);
   const f = (label, key, ph = '') => `<label>${label}<input value="${esc(s[key] ?? '')}" data-ch="site" data-f="${key}" data-fid="s_${key}" placeholder="${esc(ph)}"></label>`;
   return `
@@ -27,23 +24,14 @@ function settingsHtml() {
     <div class="panel"><h3 style="margin-top:0">현장 정보 — ${esc(s.name)}</h3>
       <div class="form-grid">
         ${f('현장 약칭 (파일명·목록에 사용)', 'name', '○○')}
-        ${f('현장 정식 명칭', 'fullName')}
-        ${f('회사명', 'company', '㈜유성')}
+        ${f('현장 정식 명칭 (품의서 프로젝트명)', 'fullName')}
         ${f('실무책임자 (직책 / 이름)', 'manager')}
-        ${f('확인자 (경영지원팀)', 'checker', '경영지원팀 담당자')}
-        ${f('전도금 입금 계좌', 'account', '㈜유성 ○○은행 000-000-000000')}
       </div>
-      <h3>기간 · 문서 번호</h3>
+      <h3>품의서 번호 · 법인카드 정산 기준</h3>
       <div class="form-grid">
-        <label title="결제내역서(엑셀)가 이 달부터 시작하고, 업무 홈의 '밀린 일'도 이 달부터 셉니다">현장 시작월 (결제내역서 시작)<input type="month" value="${esc(s.startYm || '')}" data-ch="site" data-f="startYm"></label>
-        <label title="현장 손익은 투입한 달부터 표시">현장 투입일<input type="date" value="${esc(s.inDate || '')}" data-ch="site" data-f="inDate"></label>
-        ${f('문서번호 앞부분', 'docPrefix', 'YS-○○현장')}
-      </div>
-      <h3>정산 기준</h3>
-      <div class="form-grid">
+        ${f('기안번호 앞부분', 'docPrefix', 'YS-○○현장')}
+        <label title="품의 목록에 품의가 없을 때 처음 쓰는 번호">품의 번호 시작값<input class="num" value="${esc(s.pumuiStart ?? '')}" data-ch="site" data-f="pumuiStart" data-num="1" data-fid="s_ps" placeholder="1"></label>
         <label title="기본 3 → 3일~다음달 2일, 1 → 1일~말일">법인카드 사용기간 시작일<input class="num" type="number" min="1" max="28" value="${cardStartSet(db.cur)}" data-ch="site" data-f="cardStartDay" data-num="1"></label>
-        <label>캐터링 중식 기본 단가<input class="num" value="${fmt0(s.cateringLunch)}" data-ch="site" data-f="cateringLunch" data-num="1" data-fid="s_cl"></label>
-        <label title="현장 손익의 분양률 계산에 씀">총 세대수<input class="num" value="${fmt0(s.totalUnits)}" data-ch="site" data-f="totalUnits" data-num="1" data-fid="s_tu" placeholder="960"></label>
         <label class="small" style="align-self:end" title="끄면 법인카드 내역의 청구 칸을 숨김"><input type="checkbox" data-ch="site" data-f="claimOn" ${claimOn() ? 'checked' : ''}> 시행사 청구 적용</label>
       </div>
       <h3>결재라인</h3>
@@ -52,22 +40,20 @@ function settingsHtml() {
       <h3>실무책임자 서명 <span class="muted small">— 현장마다 따로, 현장 데이터 폴더에 저장 (다른 PC에서도 그대로)</span></h3>
       <div class="row">${signData() ? `<img src="${signData()}" alt="서명" style="height:46px;border:1px solid var(--line);background:#fff;padding:2px">` : '<span class="muted small">등록된 서명 없음</span>'}
         <button class="btn sm" data-act="signSet">서명 그림 올리기</button>${signData() ? '<button class="btn sm danger" data-act="signClear">서명 삭제</button>' : ''}
-        <span class="muted small">흰 종이에 서명해 찍은 사진(또는 PNG). 품의서·자금청구서·지출결의서·집계표·사용내역서의 "(서명)" 자리에 인쇄됩니다.</span></div>
+        <span class="muted small">흰 종이에 서명해 찍은 사진(또는 PNG). 품의서·지출결의서·집계표·사용내역서의 "(서명)" 자리에 인쇄됩니다.</span></div>
     </div>
 
 <!--S:staff-->
     <div class="two-col set-staff">
     <div class="panel"><h3 style="margin-top:0">직원 (${staff.length}명)</h3>
-      <div class="tbl-wrap"><table class="t"><thead><tr><th>구분/팀</th><th>성명</th><th>직책</th><th>소속</th><th title="얼굴인식 근태기록의 아이디 (불러오면 자동 입력)">근태 아이디</th><th title="법인카드·전도금 사용내역 빠른 입력 버튼에 표시">빠른입력</th>${secOn() && isAdmin() ? '<th title="관리자 잠금: 이 사람 급여를 경리 모드에서 숨김">급여 비공개</th>' : ''}<th>사용</th><th></th></tr></thead><tbody>
+      <div class="tbl-wrap"><table class="t"><thead><tr><th>구분/팀</th><th>성명</th><th>직책</th><th>소속</th><th title="법인카드 사용내역 빠른 입력 버튼에 표시">빠른입력</th><th>사용</th><th></th></tr></thead><tbody>
       ${staff.map(p => `<tr><td><input value="${esc(p.team || '')}" data-ch="staff" data-id="${p.id}" data-f="team" data-fid="st${p.id}"></td><td><input value="${esc(p.name)}" data-ch="staff" data-id="${p.id}" data-f="name" data-fid="sn${p.id}"></td><td><input value="${esc(p.title || '')}" data-ch="staff" data-id="${p.id}" data-f="title" data-fid="sx${p.id}"></td>
         <td><select data-ch="staff" data-id="${p.id}" data-f="kind"><option value="현장" ${p.kind !== '정직원' ? 'selected' : ''}>현장 인건비</option><option value="정직원" ${p.kind === '정직원' ? 'selected' : ''}>유성 정직원(본사지급)</option><option value="외부" ${p.kind === '외부' ? 'selected' : ''}>시행사·시공사</option></select></td>
-        <td><input value="${esc(p.faceId || '')}" data-ch="staff" data-id="${p.id}" data-f="faceId" data-fid="sf${p.id}" style="min-width:90px"></td>
         <td class="center"><input type="checkbox" ${isQuick(p) ? 'checked' : ''} data-ch="staff" data-id="${p.id}" data-f="quick"></td>
-        ${secOn() && isAdmin() ? `<td class="center"><input type="checkbox" ${isSecretStaff(p) ? 'checked' : ''} ${p.kind === '외부' ? 'disabled' : ''} data-ch="staff" data-id="${p.id}" data-f="secret" title="${isSecretStaff(p) && !p.secret ? '구분·소속 기준으로 비공개' : ''}"></td>` : ''}
         <td class="center"><input type="checkbox" ${p.active !== false ? 'checked' : ''} data-ch="staff" data-id="${p.id}" data-f="active"></td><td><button class="btn ghost sm danger" data-act="delStaff" data-id="${p.id}">✕</button></td></tr>`).join('')}
       </tbody></table></div>
       <div class="row" style="margin-top:8px"><input id="newStaff" class="inp grow" placeholder="이름을 쉼표로 여러 명 입력: 홍길동, 김철수"><input id="newStaffTeam" class="inp" placeholder="구분 (예: 기획팀)" style="width:130px"><button class="btn primary" data-act="addStaff">추가</button></div>
-      <p class="muted small">퇴사자는 "사용" 해제 · 유성 정직원 = 출근부·식대만 (급여는 본사) · 시행사·시공사 = 이름 인식·빠른입력용</p>
+      <p class="muted small">법인카드 사용내역의 이름 인식(인원수 확인)·빠른입력 버튼에 씁니다 · 퇴사자는 "사용" 해제</p>
     </div>
     <div class="panel"><h3 style="margin-top:0">법인카드</h3>
       <div class="tbl-wrap"><table class="t"><thead><tr><th>뒤 4자리</th><th>카드사</th><th>명의/용도</th><th title="한 사용기간(예: 3일~익월 2일) 한도 — 90% 넘으면 법인카드 탭에 경고">월 한도</th><th></th></tr></thead><tbody>
@@ -76,27 +62,8 @@ function settingsHtml() {
       <button class="btn sm" style="margin-top:8px" data-act="addCard">+ 카드 추가</button>
     </div></div>
 
-<!--S:rule-->
-    <div class="panel"><h3 style="margin-top:0">정산 기한 (모든 현장 공통)</h3>
-      <div class="form-grid">
-        <label>전도금·식대·법인카드 정산 (익월 n일까지)<input type="number" min="1" max="28" value="${st.settleDay}" data-ch="setting" data-f="settleDay"></label>
-        <label>인건비 자료 마감 (익월 n일 — 출근부·식대 확정)<input type="number" min="1" max="28" value="${st.payrollClose || 2}" data-ch="setting" data-f="payrollClose"></label>
-        <label title="휴일이면 그 전 영업일">자금집행일 ① (인건비 등 · 휴일이면 전 영업일)<input type="number" min="1" max="28" value="${st.payrollDay}" data-ch="setting" data-f="payrollDay"></label>
-        <label>월결제 마감일<input type="number" min="1" max="28" value="${st.monthlyClose}" data-ch="setting" data-f="monthlyClose"></label>
-        <label title="휴일이면 그 다음 영업일">자금집행일 ② (월결제 등 · 휴일이면 다음 영업일)<input type="number" min="1" max="31" value="${st.monthlyPay}" data-ch="setting" data-f="monthlyPay"></label>
-      </div>
-      <p class="muted small" style="margin:6px 0 0">공휴일 2025~2028년 포함 · 이번 달 자금집행일 <b>${mdw(payFundDay(todayStr().slice(0, 7), st))}</b> · <b>${mdw(monthlyFundDay(todayStr().slice(0, 7), st))}</b> · 다음 달: ${mdw(payFundDay(ymAdd(todayStr().slice(0, 7), 1), st))} · ${mdw(monthlyFundDay(ymAdd(todayStr().slice(0, 7), 1), st))}</p>
-      <div class="form-grid" style="margin-top:10px"><label style="grid-column:span 2">직원 구분 정렬 순서 (쉼표로 구분, 적지 않은 구분은 뒤에)<input value="${esc(st.teamOrder ?? DEFAULT_TEAM_ORDER)}" data-ch="setting" data-f="teamOrder" data-fid="teamOrder" placeholder="${DEFAULT_TEAM_ORDER}"></label></div>
-      <h3>원천세 (인건비) <span class="small" style="color:var(--bad)">— 세무 확인 필요: 아래는 기본값이며 회사 세무 담당 확인 후 고치세요</span></h3>
-      ${(() => { const t = st.tax || {}, o = taxOpt(t), n = (label, k, tip) => `<label title="${esc(tip)}">${label}<input class="num" value="${esc(t[k] ?? '')}" placeholder="${fmt(TAX_DEF[k])}" data-ch="taxSet" data-f="${k}" data-fid="tx_${k}"></label>`;
-        return `<div class="form-grid">
-        <label class="small" style="align-self:end" title="원천징수할 소득세가 1,000원 미만이면 소득세·지방소득세를 떼지 않음 (사업소득 3.3% · 일용근로 · 그 달 합계 기준)"><input type="checkbox" data-ch="taxSet" data-f="minOn" ${o.minOn ? 'checked' : ''}> 소액부징수 (소득세 1,000원 미만 → 0)</label>
-        ${n('일용근로 하루 공제액 (원)', 'dDed', '비우면 150,000')}${n('일용근로 세율 (%)', 'dRate', '비우면 6')}${n('일용근로 세액공제 (%)', 'dCredit', '비우면 55')}</div>
-        <p class="muted small" style="margin:6px 0 0">일용근로소득 = 하루씩 (일급 + 그날 연장 − 공제액) × 세율 × (1 − 세액공제), 10원 미만 절사 · 지방소득세 = 소득세 × 10% · 식대는 비과세로 빼고, 인센티브는 공제 없이 금액 × 세율 × (1 − 세액공제) · 사업소득 3.3% 계산은 그대로</p>`; })()}</div>
-
-
 <!--S:ai-->
-    <div class="panel"><h3 style="margin-top:0">영수증 AI 인식 <span class="muted small">— 이 PC에만 저장 (데이터 폴더에 넣지 않음)</span></h3>
+    <div class="panel"><h3 style="margin-top:0">Claude AI (영수증 인식 · 품의서 초안) <span class="muted small">— 이 PC에만 저장 (데이터 폴더에 넣지 않음)</span></h3>
       <div class="form-grid">
         <label>Claude API 키<input type="password" id="aiKey" value="${esc(aiCfg.key)}" placeholder="sk-ant-..." autocomplete="off"></label>
         <label>모델<select id="aiModel">${AI_MODELS.map(([v, l]) => `<option value="${v}" ${aiCfg.model === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -105,7 +72,7 @@ function settingsHtml() {
         <span class="small ${aiCfg.key ? '' : 'muted'}">${aiCfg.key ? '✔ AI 인식 사용 중 (영수증 사진이 Anthropic으로 전송됩니다)' : '키가 없으면 오프라인 글자 인식을 사용합니다'}</span></div>
       <p class="muted small">키 발급: console.anthropic.com → API Keys (유료) · 오류가 나면 오프라인 인식으로 자동 전환</p></div>
 
-<!--S:mb-->${mbPanel()}<!--S:sec-->${secPanel()}<!--S:data-->
+<!--S:mb-->${mbPanel()}<!--S:data-->
     <div class="panel"><h3 style="margin-top:0">현장 관리</h3>
       <div class="row"><button class="btn primary" data-act="siteAdd">+ 새 현장 추가</button>
         <button class="btn" data-act="siteCopy">현재 현장 설정 복사해서 새 현장</button>

@@ -57,26 +57,8 @@ const secOn = (sid = db && db.cur) => !!siteSec(sid);
 const isAdmin = (sid = db && db.cur) => !secOn(sid) || !!SEC.keys[sid];
 const secOptEditable = () => db.sites.every(x => isAdmin(x.id));   // 공통 범위를 바꾸면 잠긴 현장 자료가 빠질 수 있어 모두 풀었을 때만
 const secOpt = () => Object.assign({ pl: true, hq: true, teams: '', tabs: ['pl'] }, ((db.settings || {}).sec || {}).opt || {});   // 급여 비공개 = 유성 정직원만 (구분 추가는 설정 → 관리자 잠금)
-function isSecretStaff(x) {
-  if (!x || !secOn(x.siteId) || x.kind === '외부') return false;
-  const o = secOpt(); if (x.secret === false) return false; if (x.secret) return true;   // 사람별 지정이 구분 기준보다 우선
-  if (o.hq && x.kind === '정직원') return true;
-  const t = normLabel(x.team); return !!t && String(o.teams || '').split(/[,，\s]+/).filter(Boolean).some(k => t.includes(normLabel(k)));
-}
-const hiddenTab = tab => !isAdmin() && (tab === 'budget' || tab === 'pl' || (secOpt().tabs || []).includes(tab));   // 예산·현장 손익(14c)은 경리 모드에서 늘 잠김
-const payLocked = (sid = db.cur) => !isAdmin(sid) &&db.staff.some(x => x.siteId === sid && x.kind !== '정직원' && isSecretStaff(x));   // 비공개 급여가 청구에 들어가는 사람
 const b64 = u8 => { let t = ''; for (let i = 0; i < u8.length; i += 0x8000) t += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(t); };
 const unb64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
-async function secDerive(pw, salt) { const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']); return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 200000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']); }
-async function secEnc(key, obj) { const iv = crypto.getRandomValues(new Uint8Array(12)); const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj)))); return { iv: b64(iv), d: b64(ct) }; }
-async function secDec(key, blob) { const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(blob.iv) }, key, unb64(blob.d)); return JSON.parse(new TextDecoder().decode(pt)); }
-const secHidden = sid => new Set(db.staff.filter(x => x.siteId === sid && isSecretStaff(x)).map(x => x.id));
-function secCollect(st) {   // 이 현장의 비공개 자료 (평문 파일에서는 빠짐)
-  const sid = st.id, hid = secHidden(sid), out = { staffPay: {}, payroll: {}, pl: secOpt().pl ? ((db.pl || {})[sid] || {}) : {}, budget: st.budget || null };   // budget = 14c 예산 (경리 비공개)
-  db.staff.filter(x => hid.has(x.id) && x.pay).forEach(x => { out.staffPay[x.id] = x.pay; });
-  Object.entries((db.payroll || {})[sid] || {}).forEach(([ym, m]) => Object.keys(m || {}).forEach(id => { if (hid.has(id)) nest(out.payroll, ym)[id] = m[id]; }));
-  return out;
-}
 async function secRefresh() {   // 저장할 때: 잠금을 푼 현장만, 바뀐 비공개 자료를 다시 암호화 (잠긴 현장의 암호문은 그대로 둠)
   for (const st of db.sites) {
     const key = SEC.keys[st.id]; if (!key || !secOn(st.id)) continue;
@@ -124,103 +106,6 @@ async function secAuto() {   // 폴더를 열 때: 이 창에서 이미 풀었�
   await secSessSave();
   await secMergeAll(open);
 }
-async function secRemember(on, sids = [db.cur]) {
-  const m = secMem(); delete m['*'];
-  for (const sid of sids) { try { if (on && SEC.keys[sid]) m[sid] = b64(new Uint8Array(await crypto.subtle.exportKey('raw', SEC.keys[sid]))); else delete m[sid]; } catch (e) { } }
-  secMemSet(m);
-}
-const secRemembered = (sid = db.cur) => !!secMem()[sid];
-async function secUnlockWith(pw, sids) {   // 이 비밀번호로 풀리는 현장 찾기 (같은 소금이면 한 번만 계산)
-  const bySalt = {}, ok = [];
-  for (const sid of sids) {
-    const s = siteSec(sid); if (!s || SEC.keys[sid]) continue;
-    const key = bySalt[s.salt] || (bySalt[s.salt] = await secDerive(pw, unb64(s.salt)));
-    if (await secTryKey(sid, key)) { SEC.keys[sid] = key; ok.push(sid); }
-  }
-  return ok;
-}
-function pwDialog(title, html, onOk) {   // 비밀번호 입력 창
-  const r = modal(title, `${html}<div class="form-grid" style="margin-top:8px"><label>비밀번호<input type="password" id="secPw" autocomplete="new-password"></label>${/secPw2/.test(title + html) ? '' : ''}</div>`, [{ label: '취소' }, { label: '확인', cls: 'primary', onClick: async root => { const ok = await onOk(root); return ok === false ? true : undefined; } }], 's');
-  setTimeout(() => { const i = $('#secPw', r); if (i) { i.focus(); i.onkeydown = ev => { if (ev.key === 'Enter') $('[data-mi="1"]', r).click(); }; } }, 0);
-  return r;
-}
-const siteNames = sids => sids.map(id => (db.sites.find(x => x.id === id) || {}).name || '').filter(Boolean).join(', ');
-function secUnlockDialog(go) {   // go = 잠긴 탭을 눌러서 연 경우 → 풀리면 그 탭으로
-  const sid = db.cur, others = db.sites.filter(x => x.id !== sid && secOn(x.id) && !SEC.keys[x.id]).length;
-  pwDialog('관리자 잠금 해제', `<p class="small"><b>${esc(site().name)}</b> 현장의 예산·손익·비공개 급여(유성 정직원${String(secOpt().teams || '').trim() ? ' · ' + esc(secOpt().teams) : ''})를 보려면 이 현장 관리자 비밀번호를 넣으세요.${others ? ` 같은 비밀번호를 쓰는 다른 현장도 함께 풀립니다.` : ''}</p><label class="small"><input type="checkbox" id="secRem"> 이 PC에서 계속 풀어 두기 (실무책임자 전용 PC에서만)</label>`, async root => {
-    const pw = $('#secPw', root).value; if (!pw) return false;
-    const mine = await secUnlockWith(pw, [sid]);
-    if (!mine.length) { toast('이 현장 비밀번호가 맞지 않습니다.'); return false; }
-    const ok = mine.concat(await secUnlockWith(pw, db.sites.map(x => x.id).filter(x => x !== sid)));
-    await secMergeAll(ok); await secRemember($('#secRem', root).checked, ok); await secSessSave(); if (typeof go === 'string') state.tab = go; render();
-    toast(`관리자 모드 — ${siteNames(ok)} 현장 손익·급여가 보입니다.`);
-  });
-}
-async function secLock() {   // 푼 현장을 모두 잠금 (자리를 비울 때 한 번에)
-  const sids = Object.keys(SEC.keys); if (!sids.length) return;
-  await flush(); SEC.keys = {}; await secRemember(false, sids); await secSessSave(); FS.secPlain = {};
-  await openRoot(FS.root); toast('잠갔습니다 (경리 모드). 현장 손익·비공개 급여는 보이지 않습니다.');
-}
-function secSetupDialog(change) {
-  const sid = db.cur;
-  // 함께 걸 현장: 처음 켤 때 = 비밀번호가 없는 현장, 바꿀 때 = 지금 풀려 있는 다른 현장
-  const more = db.sites.filter(x => x.id !== sid && (change ? secOn(x.id) && SEC.keys[x.id] : !secOn(x.id)));
-  const r = modal(change ? `관리자 비밀번호 바꾸기 — ${site().name}` : `관리자 잠금 켜기 — ${site().name}`, `<p class="small">${change ? '이 현장의 새 비밀번호를 두 번 넣으세요. 저장된 비공개 자료를 새 비밀번호로 다시 암호화합니다.' : '이 현장의 손익과 비공개 급여를 이 비밀번호로 암호화해서 저장합니다. 비밀번호를 모르는 사람(경리)은 프로그램에서도, 데이터 폴더의 파일을 직접 열어도 숫자를 볼 수 없습니다.'}
-      비밀번호는 <b>현장마다 따로</b>입니다.</p>
-      <div class="banner warn small">비밀번호를 잊으면 숨긴 자료(손익 수익·급여)를 되살릴 수 없습니다. 종이 등에 따로 적어 두세요.</div>
-      <div class="form-grid"><label>비밀번호 (4자 이상)<input type="password" id="secPw1" autocomplete="new-password"></label><label>한 번 더<input type="password" id="secPw2" autocomplete="new-password"></label></div>
-      ${more.length ? `<label class="small" style="display:block;margin-top:8px"><input type="checkbox" id="secMore"> ${change ? '지금 풀려 있는' : '비밀번호가 없는'} 다른 현장에도 같은 비밀번호 쓰기 (${esc(more.map(x => x.name).join(', '))})</label>` : ''}`, [
-    { label: '취소' },
-    { label: change ? '바꾸기' : '잠금 켜기', cls: 'primary', onClick: async root => {
-      const a = $('#secPw1', root).value, b = $('#secPw2', root).value;
-      if (a.length < 4) { toast('비밀번호는 4자 이상이어야 합니다.'); return true; } if (a !== b) { toast('두 비밀번호가 다릅니다.'); return true; }
-      if (change && !SEC.keys[sid]) { toast('먼저 이 현장 잠금을 푸세요.'); return true; }
-      const all = [sid, ...(($('#secMore', root) || {}).checked ? more.map(x => x.id) : [])];
-      const salt = crypto.getRandomValues(new Uint8Array(16)), key = await secDerive(a, salt), check = await secEnc(key, 'ok');
-      db.settings.sec = Object.assign({}, db.settings.sec, { opt: secOpt() });   // 공통 범위 (비밀번호는 현장에)
-      const rem = all.filter(id => secRemembered(id));
-      for (const id of all) { const st = db.sites.find(x => x.id === id); st.sec = { salt: b64(salt), check }; SEC.keys[id] = key; delete FS.secPlain[id]; }
-      if (rem.length) await secRemember(true, rem);
-      await secSessSave(); save(); await flush(); render(); toast(`${siteNames(all)}: ${change ? '비밀번호를 바꿨습니다.' : '관리자 잠금을 켰습니다. 화면 위 🔓 버튼으로 잠그면 경리 모드가 됩니다.'}`);
-    } }], 'm');
-  setTimeout(() => { const i = $('#secPw1', r); if (i) i.focus(); }, 0);
-}
-async function secDisable() {   // 이 현장만 잠금 끄기
-  const sid = db.cur, st = site();
-  if (!SEC.keys[sid] || !confirm(`${st.name}현장의 관리자 잠금을 끌까요?\n이 현장 손익·급여가 다시 누구나 볼 수 있게 저장됩니다. (다른 현장 잠금은 그대로)`)) return;
-  await secRemember(false, [sid]); delete st.sec; delete st.secretBlob; delete SEC.keys[sid]; delete FS.secPlain[sid]; await secSessSave();
-  save(); await flush(); render(); toast(`${st.name}: 관리자 잠금을 껐습니다.`);
-}
-function secPanel() {
-  const on = secOn(), adm = isAdmin(), o = secOpt();
-  const hidN = db.staff.filter(x => x.siteId === db.cur && isSecretStaff(x)).length;
-  const tabs = [['bill', '매출 청구'], ['pay', '인건비 (전체)']];   // 예산·현장 손익은 늘 잠김 (hiddenTab)
-  const edit = secOptEditable(), lockedOthers = db.sites.filter(x => !isAdmin(x.id)).map(x => x.name);
-  const status = db.sites.length > 1 ? `<p class="small" style="margin:0 0 8px">현장별 잠금 (비밀번호는 현장마다 따로): ${db.sites.map(x => `<span class="badge ${!secOn(x.id) ? '' : SEC.keys[x.id] ? 'ok' : 'warn'}" style="margin-right:4px">${esc(x.name)} ${!secOn(x.id) ? '잠금 없음' : SEC.keys[x.id] ? '🔓' : '🔒'}</span>`).join('')}</p>` : '';
-  return `<div class="panel"><h3 style="margin-top:0">관리자 잠금 <span class="muted small">— ${esc(site().name)}현장 · 경리·실무 직원이 같은 데이터 폴더를 쓸 때 현장 손익·급여 숨기기</span></h3>
-      ${status}
-      ${!on ? `<p class="small">이 현장은 잠금이 꺼져 있어 이 프로그램을 여는 누구나 이 현장 손익·급여를 볼 수 있습니다.</p>
-        <ul class="small" style="margin:4px 0 10px 18px;padding:0"><li>관리자(실무책임자) 비밀번호를 정하면 <b>현장 손익 탭</b>과 <b>유성 정직원·기획 급여</b>가 암호화되어 저장됩니다</li>
-        <li>비밀번호를 모르면 = <b>경리 모드</b>: 그 탭·사람이 보이지 않고, 데이터 폴더의 파일을 직접 열어도 숫자가 없습니다</li>
-        <li>경리 모드에서도 출근부·식대·법인카드·전도금·월결제·품의서와 나머지 직원 인건비는 그대로 씁니다</li></ul>
-        <button class="btn primary" data-act="secSetup">이 현장 관리자 비밀번호 정하기</button>`
-    : !adm ? `<p class="small">🔒 <b>경리 모드</b>입니다. 이 현장 손익과 비공개 급여(${hidN}명)는 관리자만 볼 수 있습니다.</p><button class="btn primary" data-act="secUnlock">관리자 잠금 해제</button>`
-    : `<p class="small">🔓 <b>관리자 모드</b> — 이 창에서 이 현장 잠금을 풀었습니다. 다 쓰면 화면 위 [🔓 관리자] 버튼(또는 아래 [잠그기])으로 잠그세요. 잠그면 푼 현장이 모두 잠깁니다.</p>
-        <p class="small muted" style="margin:0 0 4px">아래 숨길 범위는 <b>전 현장 공통</b>입니다.${edit ? '' : ` 잠긴 현장(${esc(lockedOthers.join(', '))})까지 모두 풀어야 바꿀 수 있습니다 (잠긴 현장 자료가 빠지지 않도록).`}</p>
-        <fieldset ${edit ? '' : 'disabled'} style="border:0;padding:0;margin:0"><div class="form-grid">
-          <label class="small" style="align-self:end"><input type="checkbox" data-ch="secOpt" data-f="pl" ${o.pl ? 'checked' : ''}> 현장 손익 자료 암호화 (수익·직접 입력 값)</label>
-          <label class="small" style="align-self:end"><input type="checkbox" data-ch="secOpt" data-f="hq" ${o.hq ? 'checked' : ''}> 유성 정직원 급여 비공개</label>
-          <label>급여 비공개 구분 (쉼표로 여러 개 — 구분 이름에 들어 있으면)<input value="${esc(o.teams || '')}" data-ch="secOpt" data-f="teams" data-fid="secTeams" placeholder="비우면 유성 정직원만"></label>
-          <label class="small" style="grid-column:span 2">경리 모드에서 잠글 메뉴 (예산·현장 손익은 늘 잠김 · 잠긴 메뉴는 경리 모드 메뉴에서 숨김):${tabs.map(([k, l]) => `<label style="display:inline;margin-right:12px"><input type="checkbox" data-ch="secTab" data-k="${k}" ${(o.tabs || []).includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</label>
-        </div></fieldset>
-        <p class="small muted" style="margin-top:6px">이 현장 비공개 급여: <b>${hidN}명</b> (${esc(db.staff.filter(x => x.siteId === db.cur && isSecretStaff(x)).map(x => x.name).join(', ') || '없음')}) · 사람별로는 설정 → 직원·카드의 "급여 비공개" 칸으로 더 지정할 수 있습니다.
-          경리 모드에서는 비공개 급여가 들어가는 인건비 자금청구서·세부내역 인쇄와 엑셀 저장을 관리자만 할 수 있습니다.</p>
-        <div class="row" style="margin-top:8px"><button class="btn primary" data-act="secLock">잠그기 (경리 모드로)</button>
-          <label class="small"><input type="checkbox" data-ch="secRem" ${secRemembered() ? 'checked' : ''}> 이 PC에서 계속 풀어 두기 (실무책임자 전용 PC에서만)</label>
-          <button class="btn sm" data-act="secChange">이 현장 비밀번호 바꾸기</button><button class="btn sm danger" data-act="secOff">이 현장 잠금 끄기</button></div>`}
-      <p class="muted small" style="margin-top:10px">※ 엑셀로 저장한 파일, 품의서 엑셀(채용 품의의 급여 등)·스캔본은 암호화되지 않습니다. 급여가 들어간 파일은 관리자 PC에만 보관하세요.
-        잠금을 켜기 전에 저장된 예전 파일은 드롭박스 "버전 기록"에 남아 있을 수 있습니다.</p></div>`;
-}
 const J = o => JSON.stringify(o, null, 1);
 const safeName = v => String(v || '').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 40) || '현장';
 /* ---------- 영수증 보관 폴더 (이 PC 설정) ----------
@@ -259,9 +144,7 @@ async function rcReopen() {
   toast(RC.ready ? `영수증 폴더 📁 ${RC.root.name} 사용` : '영수증 폴더 권한이 필요합니다.'); render();
 }
 async function rcPick() {
-  if (!window.showDirectoryPicker) return;
-  if (state.demo) { toast('체험 모드에서는 영수증 보관 폴더를 고를 수 없습니다.'); return; }
-  let h; try { h = await showDirectoryPicker({ id: 'yusung-receipts', mode: 'readwrite' }); } catch (e) { return; }
+  if (!window.showDirectoryPicker) return;  let h; try { h = await showDirectoryPicker({ id: 'yusung-receipts', mode: 'readwrite' }); } catch (e) { return; }
   if (FS.root && (await FS.root.isSameEntry(h) || await FS.root.resolve(h))) { toast('데이터 폴더(드롭박스)와 다른 곳을 고르세요. 예: 구글 드라이브 안에 "유성 영수증" 폴더'); return; }
   await idb.set('rcRoot', h); RC.root = h; RC.want = true; RC.ready = true;
   render(); toast(`이제 영수증·증빙 사진은 📁 ${h.name} 에 저장합니다.`);
@@ -327,7 +210,7 @@ function buildChunks() {
     const f = st.folder, sec = secOn(st.id), hid = sec ? secHidden(st.id) : new Set();
     const staffOut = db.staff.filter(x => x.siteId === st.id).map(x => (hid.has(x.id) && x.pay ? (({ pay, ...rest }) => rest)(x) : x));
     // 관리자 잠금 현장: 예산(금액)은 암호문(secretBlob)에만, 평문에는 항목 이름만(budgetPub — 경리가 월결제 거래처를 항목에 연결할 수 있게)
-    const stOut = sec ? { ...st, budget: undefined, budgetPub: st.budget ? bgPub(st.budget) : st.budgetPub } : { ...st, budgetPub: undefined };
+    const stOut = sec ? { ...st, budget: undefined, budgetPub: st.budgetPub } : { ...st, budgetPub: undefined };   // 예산 화면은 11/27 삭제 — 예전 자료는 그대로 보관만
     out.set(`${f}/현장설정.txt`, J({ 종류: '경리업무 현장설정', site: stOut, cards: db.cards.filter(x => x.siteId === st.id), staff: staffOut, vendors: db.vendors.filter(x => x.siteId === st.id) }));
     for (const ym of siteMonths(st.id)) {
       const o = { 종류: '경리업무 월자료', 현장: st.name, ym, tx: db.tx.filter(t => t.siteId === st.id && ymOf(t.date) === ym) };
@@ -378,7 +261,7 @@ function undoApply(redo) {
 // 지울 파일 대기열: { folder, rel, at } — 브라우저 저장소에도 적어 둬서 프로그램을 닫았다 열어도 나중에 지움
 const RM_Q = (() => { try { return JSON.parse(localStorage.getItem('yusung_rmq') || '[]') || []; } catch (e) { return []; } })();
 const RM_START = Date.now(), RM_WAIT = 30 * 60 * 1000;
-function rmQSave() { if (state.demo) return; /* 01b 체험 모드: 메모리 폴더 파일이라 기억하지 않음 */ try { localStorage.setItem('yusung_rmq', JSON.stringify(RM_Q)); } catch (e) { } }
+function rmQSave() { try { localStorage.setItem('yusung_rmq', JSON.stringify(RM_Q)); } catch (e) { } }
 async function rmQRun() {
   if (!FS.ready || !RM_Q.length) return;
   const now = Date.now(), all = undoStr(), hist = UNDO.stack.concat(UNDO.redo);
@@ -536,7 +419,7 @@ async function openRoot(handle) {
   if (inner) { toast('현장 폴더 안쪽이 선택되었습니다. 현장 폴더들이 들어 있는 위 폴더(예: Dropbox)를 선택하세요.'); FS.root = null; render(); return; }
   await loadFolder();
   let migrated = false;
-  if (!db.sites.length && !state.demo) {   // 01b 체험 모드에서는 이 PC 예전 자료를 옮기지 않음
+  if (!db.sites.length) {
     let old = null; try { old = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { }
     if (old && old.sites && old.sites.length && confirm(`이 PC 브라우저에 예전에 입력한 자료(${old.sites.map(x => x.name).join(', ')})가 있습니다.\n선택한 폴더로 옮길까요?`)) { db = old; migrated = true; }
   }
@@ -559,9 +442,7 @@ async function rootRemember(h) {
   try { localStorage.setItem(ROOT_LS, JSON.stringify({ name: h.name, err: err || '', at: todayStr() })); } catch (e) { }
 }
 async function pickRoot() {
-  if (!window.showDirectoryPicker) { toast('이 브라우저는 폴더 저장을 지원하지 않습니다. 크롬 또는 엣지로 여세요.'); return; }
-  if (state.demo) { if (confirm('체험 모드를 끝내고 첫 화면에서 실제 데이터 폴더를 고를까요? 체험 중 고친 내용은 사라집니다.')) location.reload(); return; }   // 체험 자료가 실제 폴더로 넘어가지 않게
-  try {
+  if (!window.showDirectoryPicker) { toast('이 브라우저는 폴더 저장을 지원하지 않습니다. 크롬 또는 엣지로 여세요.'); return; }  try {
     const h = await showDirectoryPicker({ id: 'gyeongri-data', mode: 'readwrite' });
     const prev = FS.ready && FS.root ? { root: FS.root, db, keys: { ...SEC.keys } } : null;
     await rootRemember(h); state.savedRootName = h.name; await openRoot(h);

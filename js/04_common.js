@@ -26,7 +26,6 @@ const isQuick = s => s.quick !== undefined ? !!s.quick : (s.kind === '정직원'
 const quickChips = () => { const q = siteStaff().filter(isQuick); return q.map(s => `<button class="chip" data-act="chip" data-v="${esc(s.name)}">${esc(s.name)}</button>`).join('') || '<span class="muted">설정 → 직원에서 "빠른입력"을 체크한 사람이 여기 나옵니다.</span>'; };
 // 시행사 청구(법인카드 "청구" 체크): 현장 설정값 우선, 없으면 이미 체크한 내역이 있는 현장만
 const claimOn = () => { const s = site(); return s.claimOn !== undefined ? !!s.claimOn : db.tx.some(t => t.siteId === db.cur && t.claim); };
-const workStaff = all =>siteStaff(all).filter(s => s.kind !== '외부');   // 출근부·인건비 대상 (시행사·시공사 제외)
 // 법인카드는 사용기간(설정의 시작일, 예: 3일~다음달 2일) 기준 귀속월. 장부에서 가져온 귀속월(t.bm)이 있으면 그것 우선
 const cardStartSet = sid => Math.min(28, Math.max(1, toNum((db.sites.find(s => s.id === sid) || {}).cardStartDay) || 3));   // 정산 기준(설정). 기본: 3일 ~ 다음달 2일
 // 카드사 엑셀은 한 달에 두 번 받음 (월초: 1일~말일, 20일쯤: 3일~익월2일). 법인카드 탭의 [1일~말일] 보기를 켜면 그 탭(목록·집계·인쇄·가져오기)만 달력 월로 봄
@@ -37,39 +36,8 @@ const cardPeriod = (ym, sid = db.cur) => { const st = cardStart(sid); return st 
 const txOf = (ym, src, sid = db.cur) => db.tx.filter(t => t.siteId === sid && t.src === src && txYm(t) === ym);
 const txById = id => db.tx.find(x => x.id === id);
 
-/* ---------- 경영지원 점검: 사용내역 규칙 · 식대 초과 · 캐터링 중복 · 입고사진 · 20만원 이상 ---------- */
+/* ---------- 경영지원 점검: 사용내역 규칙 · 20만원 이상 ---------- */
 const memoWarns = t => (t.warnOk ? [] : memoRuleWarnings(t));
-/* 구분별 식대 단가 하나로: 인건비 식대단가 기본값 = 식대 1인 한도 (예전 "구분별 식대 단가"(mealRates)는 normalizeDb 에서 합침) */
-/* 현장마다 다름: 현장 정보(st.mealLimits · mealLimitDefault · mealLimitStaff)에 저장 → 현장설정.txt. 없으면 예전 공통 설정값 */
-function mealCfg(st) {
-  st = st || site(); const g = db.settings;
-  return { rules: parseRateRules(st.mealLimits ?? g.mealLimits ?? DEFAULT_MEAL_LIMITS), def: toNum(st.mealLimitDefault ?? g.mealLimitDefault ?? 9000), staff: toNum(st.mealLimitStaff ?? g.mealLimitStaff ?? 12000) };
-}
-const mealCfgOf = sid => mealCfg(db.sites.find(x => x.id === sid));
-const mealRules = st => mealCfg(st).rules;
-function mealInfo(t) {   // 식대 1인 한도: 사용내역의 이름마다 (유성 정직원 1만2천 · 기획·경리 9천 · 상담사·알바 7천), 이름을 모르는 인원은 기본 한도
-  if (t.kind === 'in' || t.cat !== '식대' || !toNum(t.amount)) return null;
-  const staff = db.staff.filter(x => x.siteId === t.siteId), p = parseMeal(t.memo, staff.map(x => x.name));
-  const mc = mealCfgOf(t.siteId), rules = mc.rules, def = mc.def;
-  let limit = 0;
-  const hq = mc.staff;   // 유성 정직원(본사) = 1만2천
-  // 시행사·시공사 동석 식사(예: ○○건설(이영희) · 시행사·시공사로 등록한 사람)는 한도 확인 안 함 (전 현장 공통 규칙)
-  const guest = /[^/,，]+\([^)]*\)/.test(String(t.memo || '').replace(/^[^/]{1,6}\//, '')) || p.matched.some(n => (staff.find(y => y.name === n) || {}).kind === '외부');
-  if (guest) return { count: p.count, share: t.amount / p.count, limit: 0, over: false, guest: true, overAmt: 0 };
-  p.matched.forEach(n => { const x = staff.find(y => y.name === n); const r = x ? (x.kind === '정직원' || x.kind === '외부' ? hq : mealRateFor(x.team, rules)) : null; limit += r !== null && r > 0 ? r : def; });
-  limit += Math.max(0, p.count - p.matched.length) * def;
-  return { count: p.count, share: t.amount / p.count, limit, over: limit > 0 && Math.round(t.amount) > limit, overAmt: Math.round(t.amount - limit) };
-}
-function caterDup(t) {   // 캐터링 중식을 주문한 날 법카·전도금으로 중식
-  if (t.kind === 'in' || t.cat !== '식대' || !t.date) return false;
-  const kind = (String(t.memo || '').match(/^([^/]{1,6})\//) || [])[1] || '';
-  const hh = t.time ? +String(t.time).slice(0, 2) : -1;
-  if (!(/중식|점심/.test(kind) || (!kind && hh >= 10 && hh < 15))) return false;
-  const c = ((db.catering[t.siteId] || {})[ymOf(t.date)] || {}).days || {};
-  return toNum((c[+t.date.slice(8, 10)] || {}).l) > 0;
-}
-const PHOTO_CATS = ['소모품비'];   // 입고 사진이 필요한 세목 (비품·소모품)
-const needPhoto = t => t.kind !== 'in' && PHOTO_CATS.includes(t.cat) && !t.photoNa;
 const U200 = 200000;
 const isU200 = t => t.src === 'card' && t.kind !== 'in' && toNum(t.amount) >= U200;
 const u200Done = t => !!(t.u200 && String(t.u200.purpose || '').trim() && String(t.u200.attendees || '').trim());
@@ -79,13 +47,7 @@ function txNote(t) {
   const out = [], id = t.id;
   const w = memoWarns(t);
   if (w.length) out.push(`<span class="mw warn" title="${esc(w.join('\n'))}">⚠ ${esc(w[0])}${w.length > 1 ? ` 외 ${w.length - 1}건` : ''}</span><button class="lnk" data-act="txWarnOk" data-id="${id}" title="확인했으면 경고를 지웁니다">괜찮음</button>`);
-  const m = mealInfo(t);
-  if (m && m.over) out.push(`<span class="mw ${t.overReason ? 'ok' : 'warn'}" title="1인 ${fmt(m.share)}원 · ${m.count}명 식대 단가 합계 ${fmt(m.limit)}원">식대 초과 ${fmt(m.overAmt)}원${t.overReason ? ` · 사유: ${esc(t.overReason)}` : ''}</span><button class="lnk" data-act="txOver" data-id="${id}">${t.overReason ? '사유 고치기' : '초과 사유 쓰기'}</button>`);
-  if (caterDup(t)) out.push(`<span class="mw ${t.caterOk ? 'ok' : 'warn'}" title="같은 날 캐터링 중식을 주문했습니다 — 같은 사람이 두 번 먹지 않았는지 확인">캐터링 주문한 날 중식${t.caterOk ? ` · ${esc(t.caterOk)}` : ''}</span><button class="lnk" data-act="txCater" data-id="${id}">${t.caterOk ? '고치기' : '확인'}</button>`);
   if (isU200(t)) out.push(`<span class="mw ${u200Done(t) ? 'ok' : 'warn'}">20만원 이상 · 사용내역서 ${u200Done(t) ? '작성됨' : '필요'}</span><button class="lnk" data-act="u200Edit" data-id="${id}">${u200Done(t) ? '보기·인쇄' : '작성'}</button>`);
-  const np = (t.photos || []).length;
-  if (needPhoto(t) || np) out.push(`<span class="mw ${np ? 'ok' : 'warn'}">입고사진 ${np ? np + '장' : '없음'}</span>${np ? `<button class="lnk" data-act="photoView" data-id="${id}">보기</button>` : ''}<button class="lnk" data-act="photoAdd" data-id="${id}">+ 사진</button>${np ? '' : `<button class="lnk" data-act="photoNa" data-id="${id}" title="비품·소모품이 아니면">필요 없음</button>`}`);
-  else if (t.photoNa && PHOTO_CATS.includes(t.cat)) out.push(`<span class="mw">입고사진 해당 없음</span><button class="lnk" data-act="photoNa" data-id="${id}">되돌리기</button>`);
   return out.length ? `<div class="txnote">${out.map(x => `<span class="mwg">${x}</span>`).join('')}</div>` : '';
 }
 
@@ -230,27 +192,18 @@ function rngApply() {
 document.addEventListener('click', e => { const inp = e.target.closest && e.target.closest('input[data-rng]'); if (inp && !inp.disabled && (!inp.readOnly || inp.dataset.rng === 'one') && (!RNG.st || RNG.st.inp !== inp)) rngOpen(inp); }, true);
 document.addEventListener('mousedown', e => { if (RNG.el && !RNG.el.contains(e.target) && e.target !== (RNG.st || {}).inp) rngClose(); }, true);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && RNG.el) { e.stopPropagation(); rngClose(); } }, true);
+document.addEventListener('focusin', e => { if (RNG.el && e.target !== (RNG.st || {}).inp && !RNG.el.contains(e.target)) rngClose(); }, true);   // Tab 으로 다른 칸에 가면 닫음 (열린 달력이 다음 칸을 가려 글자가 엉뚱한 칸에 들어가던 것)
 addEventListener('scroll', () => rngPlace(), true); addEventListener('resize', () => rngDraw());
 
 /* ---------- 화면 부품 ---------- */
 // 머리: 제목·부제 왼쪽, 버튼 오른쪽 (자주 쓰는 것만 버튼, 나머지는 "인쇄 ▾" 같은 메뉴로)
 const TAB_GUIDE = {
   card: '엑셀 불러오기 → 세목·사용내역 → 영수증',
-  cash: '지출 입력 → 영수증·사진 → 청구서',
-  meal: '출근부 → 인건비 반영 요약',
-  cater: '식대: 카드·전도금 식대 확인 · 캐터링: 주문 수량 → 월결제 반영',
-  pay: '출근·식대 확인 → 청구서 인쇄',
-  monthly: '금액 입력 → 증빙 확인 → 마감',
-  pumui: '작성 → 결재 → 스캔본 올리기',
-  bill: '청구 추가 → 공문 → 세금계산서 → 입금 확인',
-  asset: '구입·임차·소모품 등록 → 상태 관리 → 철수 때 회수 리스트',
-  settings: '현장 정보 → 직원·카드 → 정산 기한',
+  pumui: '기본정보 한 번 → 양식에 쓰기 → 세부내역 표 → 인쇄·엑셀',
+  settings: '현장 정보 → 직원·카드',
 };
-/* 제목 옆 [? 설명서] = 사용설명서의 그 화면 절로 (17 ACT.helpOpen) · [사용법] = 화면마다 붙은 조작 안내 글을 펴고 접기 (모든 화면 같이 · 이 PC에 기억, 18 hintSet)
-   11/27 검토: 안내 글이 화면마다 2~4줄씩 있어 빽빽함 → 기본은 접어 둠 */
-const HELP_OF = { pl: 'budget', appset: 'settings', close: 'settings' };
-const helpSecOf = () => state.tab === 'meal' && (state.mealSub === 'meal' || state.mealSub === 'cater') ? 'cater' : HELP_OF[state.tab] || state.tab;
-const pageHelpBtns = () => `<span class="phd-help">${typeof HELP_SECS !== 'undefined' && HELP_SECS.some(x => x[0] === helpSecOf()) && state.tab !== 'help' ? `<button class="ib" data-act="helpOpen" data-v="${helpSecOf()}" title="사용설명서에서 이 화면 설명 보기">? 설명서</button>` : ''}${state.tab === 'help' ? '' : `<button class="ib phd-hint" data-act="hintToggle" title="이 화면의 사용법 안내 글 보이기·숨기기 (모든 화면 같이)">${document.body.classList.contains('nohint') ? '사용법 ▾' : '사용법 ▴'}</button>`}</span>`;
+/* 제목 옆 [사용법] = 화면마다 붙은 조작 안내 글(.hint)을 펴고 접기 (모든 화면 같이 · 이 PC에 기억 'ys-hint') — 안내 글이 빽빽해 기본은 접어 둠 */
+const pageHelpBtns = () => `<span class="phd-help"><button class="ib phd-hint" data-act="hintToggle" title="이 화면의 사용법 안내 글 보이기·숨기기 (모든 화면 같이)">${document.body.classList.contains('nohint') ? '사용법 ▾' : '사용법 ▴'}</button></span>`;
 const pageHead = (title, sub, actions) => `<div class="phd"><div class="phd-t"><h2>${title}${pageHelpBtns()}</h2>${sub ? `<div class="phd-sub">${sub}</div>` : ''}${TAB_GUIDE[state.tab] ? `<div class="phd-guide">${TAB_GUIDE[state.tab]}</div>` : ''}</div><div class="phd-a">${actions || ''}</div></div>`;
 // 줄 끝 [⋯] = 그 줄 오른쪽 클릭 메뉴와 같음 (오른쪽 클릭을 몰라도 찾게, 17 ACT.rowMenu)
 const ROW_MORE = '<button type="button" class="row-more" data-act="rowMenu" title="이 줄 메뉴 (삭제 등 — 줄에서 오른쪽 클릭과 같음)">⋯</button>';

@@ -1,514 +1,639 @@
-/* 유성 현장 관리 프로그램 — 품의서 탭·양식 모음
- * (원래 app.js 의 화면 부분. 모든 js/*.js 는 같은 전역 공간을 공유하며 html 에 적힌 순서대로 읽힘) */
+/* 유성 현장 관리 프로그램 — 기안품의서 작성기 (폴더 없이도 씀)
+ * 화면 = 엑셀 시트처럼 탭 다섯 개 (state.pwSub): 기본정보 info · 기안품의서 cover · 세부내역 detail · 지출결의서 j · 품의 목록 list
+ *  · 기안품의서 탭 = 양식 위에 바로 입력 (연노랑 = 입력 칸, 연파랑 = 자동 칸)
+ *  · 세부내역 탭 = 엑셀 같은 빈 표: 아무 칸에나 쓰거나 엑셀에서 붙여넣기 → 수량×단가 = 금액 자동, 숫자 열 합계·부가세 자동,
+ *    값이 들어간 열·행만 품의서 "2. 세부사항"에 들어감 · 비교견적은 열 이름 "업체|단가" "업체|금액" (두 줄 머리글)
+ *  · 인쇄·엑셀 = 회사 양식 모양 (docPumui · 13 docExpense · 16 saveXl) · 엑셀에는 숨은 시트 '_품의데이터' → [엑셀 품의서 열기]로 다시 고침
+ *  · 품의 목록은 이 PC 브라우저에만 (PW_KEY) · 다른 PC로는 [백업 저장] 파일
+ *  현장 정보(프로젝트명·실무책임자·결재라인·서명): 데이터 폴더를 열었으면 그 현장 설정, 아니면 기본정보 탭에 적은 값(PM_SOLO_KEY) */
 'use strict';
-const PM_UNIT_DEF = '(단위: 원 / VAT 포함)';   // 새 표의 표 위 오른쪽 글 기본값 (작성 창에서 고칠 수 있음)
+const PW_KEY = 'yusung_pumui_v2', PM_SOLO_KEY = 'yusung_pm_site_v1', PM_XL_SHEET = '_품의데이터';
+const lsGet = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch (e) { return d; } };
+const lsSet = (k, v) => { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { toast('이 브라우저에 저장하지 못했습니다. [⋯ 더보기 → 백업 저장]을 쓰세요.'); return false; } };
 
+/* ---------- 현장 정보 ---------- */
+const pmSolo = () => Object.assign({ name: '', fullName: '', manager: '', docPrefix: '', start: '', approvers: [] }, lsGet(PM_SOLO_KEY, {}));
+const pmSoloSet = o => lsSet(PM_SOLO_KEY, Object.assign(lsGet(PM_SOLO_KEY, {}), o));
+const pmSite = () => (FS.ready && site()) || pmSolo();
+const pmApprovers = () => (pmSite().approvers || []).filter(a => a && (a.title || a.name)).slice(0, 6);
 
-/* ================= 품의서 (기안품의서 대장 · 작성 · 인쇄 · 스캔본) =================
- * 업무 흐름: 작성(번호 부여) → 인쇄 → 결재(서명) → 스캔본 올리기 → 결재완료
- * 번호는 현장별 일련번호 하나로 이어짐: 기안품의서 + 인건비·월결제 자금청구서 (전도금 청구는 따로 J01, J02 … — 본사 스캔 파일 이름과 같게)
- * 기안번호 = 문서번호 앞부분 + 기안월(YYMM) + "-" + 번호   예) YS-영종현장2608-131 */
-const PM_STATUS = ['작성중', '결재중', '결재완료'];   // 보류·반려는 없앰 (예전 품의에 남아 있으면 그 값만 그대로 보임)
-const pmStCls = s => ({ 작성중: 'st-draft', 결재중: 'st-wait', 결재완료: 'st-done' })[s] || 'st-etc';   // 상태 색 (style.css .pm-st): 회색·주황·초록 · 보류·반려 등은 빨강
-const PM_KIND = { general: '기안품의서', excel: '엑셀', pay: '인건비 자금청구서', monthly: '월결제 자금청구서', cash: '전도금 청구서' };
-const pmAll = (sid = db.cur) => Object.entries((db.pumui || {})[sid] || {}).flatMap(([ym, list]) => (list || []).map(x => ({ ...x, _ym: ym })));
-const pmFind = id => { for (const [ym, list] of Object.entries((db.pumui || {})[db.cur] || {})) { const x = (list || []).find(p => p.id === id); if (x) return { x, ym, list }; } return null; };
-function pmNextNo(sid = db.cur) { const s = db.sites.find(x => x.id === sid) || {}; const mx = Math.max(0, ...pmAll(sid).map(p => toNum(p.no))); return Math.max(mx + 1, toNum(s.pumuiStart) || 1); }
-const pmJNo = p => toNum((String(p.no || '').match(/^J(\d+)$/) || String(p.docNo || '').match(/-J(\d+)\s*$/) || [])[1]);
-function pmNextJ(sid = db.cur) { const s = db.sites.find(x => x.id === sid) || {}; const mx = Math.max(0, ...pmAll(sid).filter(p => p.kind === 'cash').map(pmJNo)); return Math.max(mx + 1, toNum(s.jStart) || 1); }
-const pmDocNoJ = (j, date) => `${site().docPrefix || ''}${String(date || todayStr()).slice(2, 4)}${String(date || todayStr()).slice(5, 7)}-J${pad2(j)}`;
-const pmDocNo = (no, date) => `${site().docPrefix || ''}${String(date || todayStr()).slice(2, 4)}${String(date || todayStr()).slice(5, 7)}-${pad2(no)}`;
-function pmPut(item) {   // 기안일자 월 칸에 저장 (날짜가 바뀌면 옮김)
-  const ym = ymOf(item.date) || state.ym;
-  const f = pmFind(item.id); if (f && f.ym !== ym) f.list.splice(f.list.indexOf(f.x), 1);
-  const list = nest(db.pumui, db.cur)[ym] = nest(db.pumui, db.cur)[ym] || [];
-  const i = list.findIndex(p => p.id === item.id); if (i >= 0) list[i] = item; else list.push(item);
-  return item;
+/* ---------- 품의 목록 (이 PC 브라우저) ---------- */
+const PW = { docs: null };
+const pwDocs = () => PW.docs || (PW.docs = (lsGet(PW_KEY, {}).docs || []));
+let pwSaveT = 0;
+const pwSave = () => { clearTimeout(pwSaveT); pwSaveT = setTimeout(() => lsSet(PW_KEY, { docs: pwDocs() }), 300); };
+const PW_COLS = ['구분', '업체·대상', '품명·내용', '규격', '기간', '수량', '단위', '단가', '금액', '보증금·일시금', '비고'];
+const PW_ATT = ['세금계산서/계산서/현금영수증', '견적서/비교견적서', '사업자등록증', '거래명세서', '계약서', '통장사본', '세부내역서', '시안/시행사진'];
+const pwStart = () => toNum(FS.ready && site() ? site().pumuiStart : pmSolo().start) || 1;
+const pwNextNo = () => Math.max(pwStart(), 1 + Math.max(0, ...pwDocs().map(d => toNum(d.no))));
+const pwDocNo = d => `${pmSite().docPrefix || ''}${String(d.date || todayStr()).slice(2, 4)}${String(d.date || todayStr()).slice(5, 7)}-${pad2(toNum(d.no))}`;
+const pwBlankRows = (n, w) => Array.from({ length: n }, () => Array.from({ length: w }, () => ''));
+function pwNewDoc() {
+  return { id: uid(), no: pwNextNo(), date: todayStr(), title: '', vendor: '', period: '', pay: '계좌이체', payDate: '', claim: '가능', budget: '', firstNo: '',
+    lead: pwLeadTpl(), body: '', etc: '', note: '', vat: 'ex', cols: PW_COLS.slice(), rows: pwBlankRows(10, PW_COLS.length),
+    att: [...PW_ATT, '', '', '', ''].map(n => ({ name: n, v: n === '견적서/비교견적서' ? 'O' : '' })), biz: { name: '', no: '', ceo: '' }, lateWhy: '', jDetail: false, jOff: false };
 }
-function pmNew(over) {
-  const s = site(), date = todayStr(), no = pmNextNo();
-  return Object.assign({
-    id: uid(), kind: 'general', no, docNo: pmDocNo(no, date), firstNo: '', date, period: '', title: '', vendor: '',
-    payMethod: '계좌이체', payDate: '', fundDate: '', claim: '가능', budget: '', amount: 0, status: '작성중', scans: [],
-    blocks: [
-      { type: 'text', num: true, title: '', text: `${s.fullName || s.name} 현장 ○○에 관해 아래와 같이 품의합니다.\n가. \n나. \n다. ` },
-      { type: 'table', num: true, unit: PM_UNIT_DEF, title: '세부내역', cols: ['구분', '내역', '수량', '단가', '금액', '비고'], rows: [['', '', '', '', '', '']], sum: true, note: '' },
-      { type: 'attach', num: true, title: '첨부서류', items: [{ name: '견적서', ok: true }, { name: '', ok: false }, { name: '', ok: false }] }],
-  }, over || {});
+function pwCur() {   // 지금 쓰는 품의 (없으면 새로)
+  const L = pwDocs();
+  let d = L.find(x => x.id === state.pwCur) || L[L.length - 1];
+  if (!d) { d = pwNewDoc(); L.push(d); pwSave(); }
+  state.pwCur = d.id;
+  return d;
 }
-/* ---------- 품의서 양식 모음 (경영지원팀 제안: 반복 품의 양식 통일) ----------
- * body = 1. 내용 줄, table = 세부내역 표, etc = 기타사항 줄, attach = [서류, 확인], link = 결재 후 반영할 곳 */
-const VATT = [['견적서', true], ['사업자등록증', false], ['통장사본', false]];
-const PM_TPL = [
-  { id: 'hire', group: '채용', label: '채용·영업팀 단가', hint: '사람별 채용(직원 등록) 또는 직종별 영업팀 단가(인건비 반영) · 단가 변경도 이 양식으로', title: '기획 직원 채용의 건', payDate: '매월 10일', link: 'staff',
-    body: S => [`${S} 현장 ○○ 직원 채용과 관련하여 아래와 같이 품의합니다.`, '가. 채용인원(총 ○명) : ', `나. 근무지 : ${S} 현장`, '다. 근무기간 : 0000.00.00.(예정) ~ 당 PJT 종료 시'],
-    table: { title: '세부내역', cols: ['성명', '직종', '직급', '지급형태', '급여단가', '식대', '근무 시작일', '주요업무', '비고'], rows: [['', '', '', '월급', '', '9,000', '', '', '']], sum: false, note: '※ 석식 : 야근 시에 한해 제공함' },
-    etc: ['가. 출퇴근 관리 프로그램(오션) 기준으로 출근일자 산정 후 당사 인건비 결제일에 맞추어 급여 지급 예정'], attach: [['이력서', true]] },
-  // 업체 섭외 통합 양식 (초기 세팅·KT·CRM·문자·MGM·주유·캐터링 등을 하나로)
-  { id: 'vendor', group: '업체 섭외', label: '업체 섭외·물품 임차', hint: '인터넷·전화·CRM·문자·생수·주유·캐터링·MGM·사무집기 임차 등 모든 업체', title: '○○ 업체 섭외의 건', payDate: '매월 25일', link: 'vendor', newBiz: true,
-    body: S => [`${S} 현장 ○○ 업체 섭외에 관하여 아래와 같이 품의합니다.`, '가. 목적 : ', '나. 업체명 : ', '다. 이용 기간 : 0000.00.00. ~ PJT 종료 시까지', '라. 설치·입고일자 : ', '※ 현장 상황에 따라 일정 변동 가능성 있음.'],
-    table: { title: '세부내역', cols: ['구분', '규격', '수량', '단위', '비고'], rows: [['', '', '', '', ''], ['', '', '', '', ''], ['', '', '', '', '']], sum: true, note: '※ 업체 선정 사유 : ' }, etc: ['- '], attach: VATT },
-  // 통합 양식 이전의 개별 양식 (초기 세팅·KT·CRM·문자·MGM·주유·캐터링) — 새로 만들 수 없고(목록에 안 보임), 예전 품의의 이름표(label)·결재 후 반영(link)·비교견적 안내(compare)에만 씀
-  ...[['setup', '초기 세팅'], ['kt', 'KT 인터넷·전화'], ['crm', 'CRM'], ['sms', '문자 발송'], ['mgm', 'MGM', ''], ['fuel', '주유업체'], ['cater', '캐터링']].map(([id, label, link = 'vendor']) => ({ id, group: '업체 섭외', label, link: link || undefined, hidden: true })),
-  { id: 'rent', group: '임차', label: '사무집기 임차', hint: '집기 임차·연장', title: '사무집기 임차의 건', payDate: '자금집행일', link: 'vendor',
-    body: S => [`${S} 현장 사무집기 임차에 관해 아래와 같이 품의합니다.`, '가. 기간 : ', '나. 입고일 : '],
-    table: { title: '세부내역', cols: ['품목', '규격', '수량', '월 단가', '월 금액', '비고'], rows: [['', '', '', '', '', ''], ['', '', '', '', '', '']], sum: true, note: '' },
-    attach: [['견적서', true], ['거래명세서', true], ['레이아웃', false]] },
-  // 통합 양식 이전의 숙소·사무실 임차 양식 — 위와 같이 이름표만 (새 품의는 아래 '임차' 통합 양식)
-  ...[['house', '숙소 임차'], ['office', '사무실·홍보관 임차']].map(([id, label]) => ({ id, group: '임차', label, link: 'vendor', hidden: true })),
-  // 숙소·사무실·홍보관 임차 통합 양식 (영종 05 기획 직원 숙소 · 06 임시사무실 및 홍보관 · 40 조직영업팀 사무실 임차 형식) — 월 임차료는 결재 후 월결제에 반영
-  { id: 'lease', group: '임차', label: '임차', hint: '숙소·임시사무실·홍보관·조직영업팀 사무실 (호실별 보증금·임차료·중개수수료)', title: '○○ 임차의 건', payDate: '매월 25일', link: 'vendor',
-    body: S => [`${S} 현장 ○○ 임차에 관하여 아래와 같이 품의합니다.`, '가. 용도(사용인원) : ', '나. 소재지 : ○○시 ○○로 ○○, ○○○호(총 ○개호실)', '다. 임차기간 : 0000.00.00. ~ 0000.00.00.', '라. 입주(투입)일자 : 0000.00.00.', '마. 계약일자 : 0000.00.00.'],
-    table: { title: '세부내역', cols: ['구분', '호실(소재지)', '업체명(임대인)', '수량(개월)', '단가', '금액', '비고'], rows: [['보증금', '○○○호(전용 ○○평)', '', '1', '', '', '퇴실 시 반환'], ['임차료', '○○○호(전용 ○○평)', '', '', '', '', '매월 25일'], ['보증금', '○○○호(전용 ○○평)', '', '1', '', '', '퇴실 시 반환'], ['임차료', '○○○호(전용 ○○평)', '', '', '', '', '매월 25일'], ['중개수수료', '', '○○부동산', '1', '', '', '세금계산서'], ['부가세', '', '', '', '', '', '임차료 10%']], sum: true, note: '' },
-    etc: [' - 임차기간 종료 후 현장 상황에 따라 연장 예정(연장 시 별도 품의)', ' - 관리비·주차·공과금은 실비 정산(별도 품의)', ' - 퇴실 시 원상복구 조건 : '],
-    attach: [['임대차계약서', true], ['등기사항전부증명서', true], ['건축물대장', false], ['임대인 신분증(사업자등록증)·통장사본', true], ['도면·위치도', false], ['중개대상물 확인·설명서', false], ['중개수수료 세금계산서', false]] },
-  { id: 'rate', group: '인건비', label: '영업팀 단가', hint: '직종별 업체·단가 (결재 후 인건비에 반영)', title: '영업팀 단가 품의에 관한 건', payDate: '매월 10일', link: 'rate',
-    body: S => [`${S} 현장 영업팀 단가 품의에 관하여 아래와 같이 품의합니다.`, '가. 출근일자 : 0000.00.00. 이후 순차적 투입', '나. 채용직종 : 상담사, TM, 홍보단, 도우미, 경호, 아르바이트'],
-    table: { title: '세부내역', cols: ['직종', '업체명', '지급형태', '급여단가', '식대', '예정 인원', '비고'], rows: ['상담사', 'TM', '홍보단', '도우미', '경호', '아르바이트'].map(j => [j, '', '일급', '', '', '', '']), sum: false, note: '' },
-    etc: ['※ 영업인력 오션 기준으로 출근일자 산정', '※ 상기 인원 계획은 현장 일정에 따라 탄력적으로 운영 예정'], attach: [['견적서', true]] },
-  { id: 'opencard', group: '법인카드', label: '오픈기간 법인카드 사용', hint: '사용기간·예상금액 (카드 화면에 사용액 비교)', title: '오픈기간 법인카드 사용의 건', payMethod: '법인카드', payDate: '-', link: 'card',
-    body: (S, it) => [`${S} 현장 오픈에 따른 법인카드 사용에 관하여 아래와 같이 품의합니다.`, `가. 사용기간 : ${it.useFrom ? `${it.useFrom.replace(/-/g, '.')}.~${(it.useTo || '').replace(/-/g, '.')}.` : ''}`, '나. 사용내용 : 간식(상담사, TM, 도우미, 탕비실 간식 포함) 및 필요비품 구입'],
-    table: { title: '세부내역', cols: ['구분', '내역', '예상금액', '비고'], rows: [['간식', '상담사·TM·도우미 간식, 탕비실', '', ''], ['비품', '오픈 준비 필요비품', '', '']], sum: true, note: '' }, attach: [['영수증', true]] },
-];
-['vendor', 'setup', 'kt', 'crm', 'sms', 'fuel', 'cater', 'rent'].forEach(id => { const t = PM_TPL.find(x => x.id === id); if (t) t.compare = true; });   // 업체 섭외 = 비교견적 3곳 (경영지원 요청)
-['rent', 'rate'].forEach(id => { const t = PM_TPL.find(x => x.id === id); if (t) t.hidden = true; });   // 새 품의 목록에서 숨김 — rent 는 에메트 견적서로 작성(15 pmEmetNew), rate 는 채용 창에서 "직종별" 선택으로 씀
-// 지출결의서 없이 올리는 양식 (회사 샘플: 채용·단가 = 인건비로, 업체 섭외·집기 임차 = 월결제로, 오픈기간 카드 = 법인카드로 지급) → "지출결의서 같이 올림" 기본 꺼짐 (켜 두면 손익에도 두 번 잡힘)
-['hire', 'rate', 'vendor', 'rent', 'opencard'].forEach(id => { const t = PM_TPL.find(x => x.id === id); if (t) t.noExp = true; });
-const pmTpl = id => PM_TPL.find(x => x.id === id);
-// 오픈기간 법인카드 품의 ↔ 법인카드 사용내역 (사용기간·카드 기준, 카드 화면 비교와 같은 범위)
-const pmCardTx = it => { const to = it.useTo || it.useFrom, cards = it.useCards || []; return it.useFrom ? db.tx.filter(t => t.siteId === db.cur && t.src === 'card' && t.kind !== 'in' && t.date >= it.useFrom && t.date <= to && (!cards.length || cards.includes(t.card))).sort((a, b) => String(a.date).localeCompare(String(b.date))) : []; };
-function pmCardPages(it) {   // 인쇄: 사용기간의 법인카드 사용내역 (카드마다 한 장, 회사 사용내역 명세 모양 13 docCardDetailOf) — 지출결의서 뒤 (15 pmPrintDoc)
-  if (it.tpl !== 'opencard' || it.noCardPrint) return '';
-  const list = pmCardTx(it); if (!list.length) return '';
-  const per = `${String(it.useFrom).replace(/-/g, '.')}.~${String(it.useTo || it.useFrom).replace(/-/g, '.')}.`;
-  return [...new Set(list.map(t => t.card))].map(id => docCardDetailOf(list.filter(t => t.card === id), id, `법인카드 사용내역 (${per}) · 카드 ${id}`)).join('');
+
+/* ---------- 세부내역 계산 ---------- */
+const pwNorm = s => String(s ?? '').replace(/\s/g, '');
+const pwIsNum = v => String(v ?? '').trim() !== '' && /^-?[\d,]+(\.\d+)?$/.test(String(v).replace(/[\s원₩]/g, ''));
+const PW_QTY = /^(수량|인원)/, PW_PRICE = /단가$/, PW_AMT = /금액$/;
+const pwCol = (d, re) => d.cols.findIndex(c => re.test(pwNorm(c)));
+/* 수량 × 단가 → 금액 : "단가"↔"금액", "업체A|단가"↔"업체A|금액" 처럼 이름이 짝인 열마다 (비교견적도 업체별로) */
+function pwPairs(d) {
+  const q = pwCol(d, PW_QTY); if (q < 0) return [];
+  return d.cols.map((c, j) => [pwNorm(c), j]).filter(([c]) => PW_PRICE.test(c)).map(([c, j]) => [j, d.cols.findIndex(x => pwNorm(x) === c.replace(/단가$/, '금액'))]).filter(([, a]) => a >= 0).map(([p, a]) => ({ q, p, a }));
 }
-function pmCardTable(list, each) {   // each = 한 건씩, 아니면 구분(계정)별 합계
-  if (each) return { cols: ['사용일', '가맹점', '사용내역', '금액', '카드'], rows: list.map(t => [String(t.date).slice(5).replace('-', '/'), t.merchant || '', t.memo || '', fmt(t.amount), t.card || '']) };
-  const g = {}; list.forEach(t => { const k = t.cat || '미분류'; (g[k] = g[k] || []).push(t); });
-  return { cols: ['구분', '내역', '금액', '비고'], rows: Object.entries(g).map(([k, ts]) => { const m = [...new Set(ts.map(t => t.merchant).filter(Boolean))]; return [k, m.slice(0, 3).join(', ') + (m.length > 3 ? ` 외 ${m.length - 3}곳` : ''), fmt(sum(ts, t => t.amount)), `${ts.length}건`]; }) };
+function pwCalc(d) {   // { rows: 계산한 줄, auto: [[칸이 자동인가]] }
+  const P = pwPairs(d), auto = d.rows.map(r => r.map(() => false));
+  const rows = d.rows.map((r, i) => { const o = r.slice(); P.forEach(({ q, p, a }) => { if (pwIsNum(r[q]) && pwIsNum(r[p])) { o[a] = String(Math.round(toNum(r[q]) * toNum(r[p]))); auto[i][a] = true; } }); return o; });
+  return { rows, auto };
 }
-function pmFillCard(it, B, each) {   // 세부내역 표(첫 표)를 카드 내역으로 바꿈 → 바꾼 건수 (0 = 내역 없음)
-  const list = pmCardTx(it); if (!list.length) return 0;
-  let tb = B.find(b => b.type === 'table' && b.title !== '신규업체 등록사항');
-  if (!tb) { const at = B.findIndex(b => b.type === 'attach'); tb = { type: 'table', num: true, unit: PM_UNIT_DEF, title: '세부내역', cols: [], rows: [], sum: true, note: '' }; B.splice(at < 0 ? B.length : at, 0, tb); }
-  Object.assign(tb, pmCardTable(list, each), { sum: true, note: tb.note || `※ 법인카드 사용내역 ${list.length}건 (${String(it.useFrom).replace(/-/g, '.')}.~${String(it.useTo || it.useFrom).replace(/-/g, '.')}.) — 카드 화면 기준` });
-  return list.length;
+function pwNumCols(d, rows = pwCalc(d).rows) {   // 값이 있는 칸이 전부 숫자인 열 (금액 열은 늘 숫자)
+  return d.cols.map((c, i) => { if (PW_AMT.test(pwNorm(c))) return true; const v = rows.map(r => r[i]).filter(x => String(x ?? '').trim()); return v.length > 0 && v.every(pwIsNum); });
 }
-function pmStartDate(it) { if (it.useFrom) return it.useFrom; const m = String(it.period || '').match(/(20\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})/); return m ? `${m[1]}-${pad2(+m[2])}-${pad2(+m[3])}` : ''; }
-const pmExtraLines = it => [String(it.lateReason || '').trim() ? `※ 후품의 사유 : ${it.lateReason || ''}` : '', String(it.reportLine || '').trim() ? `※ 보고 경위 : ${it.reportLine}` : ''].filter(Boolean);
-function pmPrintWarns(it) {   // 인쇄 전에 확인: 후품의 사유 · 첨부서류 (낱장 품의 금지) · 비교견적
-  const w = [], B = pmBlocks(it);
-  const att = B.filter(b => b.type === 'attach').flatMap(b => b.items || []).filter(a => a.name && (a.ok || /후첨|예정/.test(a.st || '')));   // 후첨·예정도 서류 있음으로
-  if (!att.length && !B.some(b => b.type === 'image' && b.rel)) w.push('첨부서류(○)가 없습니다 — 견적서·세부내역 없이 품의서만 올리지 마세요 (낱장 금지)');
-  const cmp = B.find(b => b.type === 'table' && /비교견적/.test(b.title || ''));   // 예전 형식 (따로 있던 비교견적 표)
-  if (cmp && (cmp.rows || []).filter(r => String(r[0] || '').trim()).length < 3) w.push('비교견적이 3곳보다 적습니다');
-  const cmpIn = B.find(b => b.type === 'table' && pmCmpVendors(b).some(g => /^확정/.test(g)));   // 세부내역 표 안의 비교견적
-  if (cmpIn) {
-    const vs = pmCmpVendors(cmpIn).filter(g => !/^확정/.test(g));
-    if (vs.length < 3) w.push('비교견적 업체가 3곳보다 적습니다');
-    if (vs.some(g => /^업체\d$/.test(g)) || pmCmpVendors(cmpIn).includes('확정(업체명)')) w.push('세부내역 표의 업체 이름(업체1·2·3, 확정 업체)을 적지 않았습니다 — 작성 화면의 "비교 업체" 칸');
+function pwSums(d) {   // 열마다 합계 (수량·단가 열은 빼고) — 숫자 열이 아니면 null
+  const rows = pwCalc(d).rows, nc = pwNumCols(d, rows);
+  return d.cols.map((c, i) => nc[i] && !PW_QTY.test(pwNorm(c)) && !PW_PRICE.test(pwNorm(c)) ? sum(rows, r => toNum(r[i])) : null);
+}
+function pwAmtCol(d) {   // 품의 금액 열: 확정 업체 금액 → "금액" → 마지막 금액 열 → 첫 숫자 열
+  const s = pwSums(d), n = d.cols.map(pwNorm);
+  let a = n.findIndex(c => /^확정.*\|금액$/.test(c)); if (a >= 0) return a;
+  a = n.indexOf('금액'); if (a >= 0) return a;
+  for (let j = n.length - 1; j >= 0; j--) if (PW_AMT.test(n[j]) && s[j]) return j;
+  return s.findIndex(v => v != null);
+}
+const pwMain = d => { const a = pwAmtCol(d); return a >= 0 ? toNum(pwSums(d)[a]) : 0; };
+const pwVat = d => (d.vat === 'ex' ? Math.floor(pwMain(d) / 10) : 0);   // 원 미만 버림
+const pwTotal = d => pwMain(d) + pwVat(d);
+const pwUnit = d => `(단위: 원${d.vat === 'ex' ? ' / VAT 별도' : d.vat === 'in' ? ' / VAT 포함' : ''})`;
+function pwView(d) {   // 값이 들어간 열·행만 (품의서 2. 세부사항 · 인쇄 · 엑셀)
+  const rows = pwCalc(d).rows, nc = pwNumCols(d, rows), keep = d.cols.map((c, i) => rows.some(r => String(r[i] ?? '').trim() !== ''));
+  const ix = d.cols.map((c, i) => i).filter(i => keep[i]), s = pwSums(d), a = pwAmtCol(d);
+  return { cols: ix.map(i => ({ name: String(d.cols[i] || ''), num: nc[i], sum: s[i], amt: i === a })), rows: rows.filter(r => r.some(x => String(x ?? '').trim() !== '')).map(r => ix.map(i => r[i] ?? '')) };
+}
+
+/* ---------- 문구 ---------- */
+/* 1. 내용 첫 줄 (d.lead) = 그냥 쓰는 칸 — 새 품의는 본보기 문장으로 시작 (제목을 따라 바뀌지 않음, 11/30 요청) */
+function pwLeadTpl() { const st = String(pmSite().fullName || pmSite().name || '○○').trim(); return `${/현장$/.test(st) ? st : `${st} 현장`} ○○에 관하여 아래와 같이 품의합니다.`; }
+const pwLead = d => String(d.lead ?? pwLeadTpl());   // 예전 품의(lead 없음)는 본보기 문장
+const pwBodyLines = d => String(d.body || '').split('\n').filter(l => l.replace(/^\s*([가-하]\.|-|※)\s*/, '').trim() !== '');
+const pwLate = d => d.att.some(a => a.v === '후첨');
+function pwAttNorm(d) {   // 첨부서류 칸: 끝의 빈 칸은 한 줄(3칸) 안으로 정리하되 빈 칸은 늘 하나 이상 (거기에 써서 추가)
+  while (d.att.length && !String(d.att[d.att.length - 1].name || '').trim() && d.att.filter(a => !String(a.name || '').trim()).length > 1 && !d.att[d.att.length - 1].v) d.att.pop();
+  if (!d.att.some(a => !String(a.name || '').trim())) d.att.push({ name: '', v: '' });
+  while (d.att.length % 3) d.att.push({ name: '', v: '' });
+}
+const pwBiz = d => !!(d.biz && (d.biz.name || d.biz.no || d.biz.ceo));
+
+/* ---------- 회사 양식으로 바꾸기 (docPumui 블록 · 13 docExpense 줄) ---------- */
+function pwConv(d) {
+  const v = pwView(d), a = v.cols.findIndex(c => c.amt), B = [{ type: 'text', num: true, title: '내용', text: [pwLead(d), ...pwBodyLines(d)].join('\n') }];
+  if (v.rows.length) {
+    const tot = (lab, val) => v.cols.map((c, j) => j === 0 ? lab : val(c, j));
+    const rows = v.rows.map(r => r.map(x => String(x ?? '')));
+    if (v.cols.some(c => c.sum != null)) {
+      if (d.vat === 'ex') rows.push(tot('계', c => c.sum == null ? '' : String(c.sum)), tot('부가세', (c, j) => j === a ? String(pwVat(d)) : ''), tot('합계', (c, j) => j === a ? String(pwTotal(d)) : ''));
+      else rows.push(tot('합계', c => c.sum == null ? '' : String(c.sum)));
+    }
+    B.push({ type: 'table', num: true, title: '세부사항', unit: pwUnit(d), cols: v.cols.map(c => c.name), rows, sum: false, note: String(d.note || '').trim() });
   }
-  w.push(...orgPrintWarns(it));   // 조직 지급: 이미 지급된 세대 (14b)
-  w.push(...pmExpWarns(it));   // 지출결의서 업체별 나누기 (15)
-  if (!it.noExpense && !it.org && !pmAmount(it)) w.push('품의 금액이 0원입니다 — 같이 인쇄되는 지출결의서 금액이 비어 나갑니다. 작성 창 "품의 금액"을 적거나 세부내역 표 금액 열 이름에 (금회)를 붙이세요');
+  B.push({ type: 'attach', num: true, title: '첨부서류', items: d.att.filter(x => String(x.name || '').trim()).map(x => ({ name: x.name.trim(), ok: x.v === 'O', ...(x.v && x.v !== 'O' ? { st: x.v } : {}) })), note: pwLate(d) ? `※ 후첨 사유 : ${d.lateWhy || ''}` : '' });
+  if (pwBiz(d)) B.push({ type: 'table', num: true, title: '신규업체 등록사항', cols: ['업체명', '사업자번호', '대표자명'], rows: [[d.biz.name || '', d.biz.no || '', d.biz.ceo || '']], sum: false });
+  return { docNo: pwDocNo(d), firstNo: d.firstNo, date: d.date ? `${d.date.replace(/-/g, '.')}.` : '', period: d.period, title: d.title, vendor: d.vendor, payMethod: d.pay, payDate: d.payDate, claim: d.claim, budget: d.budget, amount: pwTotal(d), blocks: B };
+}
+function pwJLines(d) {   // 지출결의서 줄: 기본 = 업체별 한 줄씩(세부내역에 업체 열이 있으면) · jDetail = 세부내역 줄마다
+  if (!d.jDetail) return pmExpItems(pwConv(d));
+  const v = pwView(d), a = v.cols.findIndex(c => c.amt);
+  const L = v.rows.map(r => ({ a: '', b: r.filter((x, k) => k !== a && !v.cols[k].num && String(x).trim()).slice(0, 2).join(' '), amount: a >= 0 ? toNum(r[a]) : 0 }));
+  if (pwVat(d)) L.push({ a: '', b: '부가세', amount: pwVat(d) });
+  return L;
+}
+const pwJDoc = d => docExpense({ date: d.date || todayStr(), items: pwJLines(d), minRows: 6, note: d.vat === 'no' ? '면세' : 'VAT 포함' });
+const pwPrintHtml = d => docPumui(pwConv(d)) + (d.jOff ? '' : pwJDoc(d));
+function pwWarns(d) {   // 인쇄·저장 전 확인 (경영지원 기준)
+  const w = [];
+  if (!String(d.title || '').trim()) w.push('제목이 비어 있습니다');
+  if (pwLate(d) && !String(d.lateWhy || '').trim()) w.push('후첨 사유가 비어 있습니다');
+  if (!d.att.some(a => a.name.trim() && a.v && a.v !== 'X')) w.push('첨부서류 확인(O·후첨)이 없습니다 — 견적서 없이 품의서만 올리지 마세요 (낱장 금지)');
+  const vs = pmCmpVendors({ cols: d.cols.filter((c, i) => d.rows.some(r => String(r[i] ?? '').trim())) }).filter(g => !/^확정/.test(g));
+  if (vs.length && vs.length < 3) w.push('비교견적 업체가 3곳보다 적습니다');
+  if (!d.jOff && !pwTotal(d)) w.push('금액이 0원입니다 — 세부내역 표에 금액(또는 수량·단가)을 넣으세요');
   return w;
 }
-const PM_LINK = { staff: '직원 등록·단가 반영', rate: '인건비 단가로 반영', vendor: '월결제 거래처로 등록' };
-/* 비교견적은 세부내역 표 안에 옆으로 (샘플 대비표 모양):
- *  구분 · 규격 · 수량 · 단위 | 업체1 단가·금액 | 업체2 단가·금액 | 업체3 단가·금액 | 확정(업체명) 단가·금액 | 비고
- *  머리글 "업체명|단가" = 두 줄 머리글 (업체 이름은 작성 화면의 "비교 업체" 칸에서 한 번에 바꿈) */
-const PM_CMP_GROUPS = ['업체1', '확정(업체명)'];   // 비교 업체는 작성 화면 [+ 업체]로 필요한 만큼 추가
-function pmCmpAdd(t) {   // 비교 업체 한 곳 추가 (확정 업체 앞에)
-  const gs = pmCmpVendors(t); if (!gs.length) return;
-  const price = t.cols.filter(c => String(c).startsWith(gs[0] + '|')).map(c => String(c).split('|')[1]);
-  let n = gs.filter(g => !/^확정/.test(g)).length + 1; while (gs.includes(`업체${n}`)) n++;
-  let at = t.cols.findIndex(c => /^확정/.test(String(c)) && String(c).includes('|'));
-  if (at < 0) at = t.cols.reduce((a, c, j) => String(c).includes('|') ? j + 1 : a, 0);
-  t.cols.splice(at, 0, ...price.map(p => `업체${n}|${p}`));
-  t.rows.forEach(r => r.splice(at, 0, ...price.map(() => '')));
-}
-function pmCmpDel(t, g) {   // 비교 업체 한 곳 빼기 (그 업체의 단가·금액 열)
-  for (let j = t.cols.length - 1; j >= 0; j--) if (String(t.cols[j]).split('|')[0] === g && String(t.cols[j]).includes('|')) { t.cols.splice(j, 1); t.rows.forEach(r => r.splice(j, 1)); }
-}
-function pmCmpTable(t) {
-  const isPrice = c => /단가|금액/.test(c);
-  const keep = t.cols.map((c, j) => [c, j]).filter(([c]) => !isPrice(c) && !/^업체명$|^비고$/.test(c));
-  const price = t.cols.filter(isPrice); if (!price.length) price.push('단가', '금액');
-  const cols = [...keep.map(([c]) => c), ...PM_CMP_GROUPS.flatMap(g => price.map(p => `${g}|${p}`)), '비고'];
-  const rows = (t.rows || []).map(r => [...keep.map(([, j]) => r[j] || ''), ...PM_CMP_GROUPS.flatMap(() => price.map(() => '')), r[t.cols.indexOf('비고')] || '']);
-  return { title: t.title || '세부내역', cols, rows, sum: true, note: t.note || '※ 업체 선정 사유 : ' };
-}
-const pmCmpVendors = b => [...new Set((b.cols || []).filter(c => String(c).includes('|')).map(c => String(c).split('|')[0]))];
-function pmFromTpl(tp, over) {
-  const s = site(), S = s.fullName || s.name, base = pmNew(over);
-  if (!tp || !tp.body) return base;   // 이름표만 남긴 예전 양식(body 없음)은 빈 양식으로
-  const it = Object.assign(base, { tpl: tp.id, title: base.title || tp.title, vendor: base.vendor || tp.vendor || '', payMethod: tp.payMethod || base.payMethod, payDate: base.payDate || tp.payDate || '', claim: '불가', budget: '예산 심의 전', ...(tp.noExp ? { noExpense: true } : {}) }, over || {});
-  // 3칸만: 1. 내용(기타사항은 ※ 줄로 끝에) · 2. 세부내역 · 3. 첨부서류 — 신규업체 등록사항 표는 사업자등록증 첨부로 대신 (상무님 요청)
-  const etc = (tp.etc || []).map(l => l.trim()).filter(l => l.replace(/^(?:-|※|[가-하]\.)\s*/, '').trim());
-  const etcL = tp.etcTitle ? (etc.length ? [`※ ${tp.etcTitle}`, ...etc.map(l => '  ' + l)] : []) : etc.map(l => '※ ' + l.replace(/^(?:-|※|[가-하]\.)\s*/, ''));
-  const B = [{ type: 'text', num: true, title: '', text: [...tp.body(S, it), ...etcL].join('\n') }];
-  if (tp.table) B.push({ type: 'table', num: true, unit: PM_UNIT_DEF, ...(tp.compare ? pmCmpTable(tp.table) : JSON.parse(JSON.stringify(tp.table))) });
-  const att = tp.attach.map(([name, ok]) => ({ name, ok: ok || (!!tp.newBiz && name === '사업자등록증') }));
-  if (tp.newBiz && !att.some(a => a.name === '사업자등록증')) att.push({ name: '사업자등록증', ok: true });
-  B.push({ type: 'attach', num: true, title: '첨부서류', items: [...att, ...(tp.compare ? [{ name: '비교견적서(3곳)', ok: true }] : []), { name: '', ok: false }] });
-  it.blocks = B;
-  return it;
-}
-/* 본문의 빈 양식 자리(○○ 업체 섭외 · "나. 업체명 :" · "이용 기간 : 0000.00.00.")를 머리 칸의 업체명·시행기간으로 채움
-   — 위에서 적은 것을 본문에 또 치지 않게 (15 pmEditor 저장 때). 이미 고쳐 쓴 줄은 건드리지 않음 */
-function pmFillBody(it) {
-  const v = String(it.vendor || '').trim(), m = String(it.period || '').match(/(\d{4})\s*[.\-/]\s*(\d{1,2})\s*[.\-/]\s*(\d{1,2})/);
-  const d0 = m ? `${m[1]}.${pad2(+m[2])}.${pad2(+m[3])}.` : '';
-  // 첫 줄 "○○ 업체 섭외에 관하여" → 결재본처럼 제목의 핵심 ("복합기 추가 임차의 건" → "복합기 추가 임차에 관하여") · 제목이 아직 양식 그대로면 업체명
-  const S = site(), core = String(it.title || '').trim().replace(/\s*의\s*건\s*$/, '').replace(new RegExp(`^(${[S.name, S.fullName].filter(Boolean).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\s*현장\\s*`), '').trim();
-  const lead = core && !core.includes('○○') ? core : v ? `${v} 업체 섭외` : '';
-  (it.blocks || []).forEach(b => {
-    if (b.type !== 'text' || !b.text) return;
-    b.text = b.text.split('\n').map(l => {
-      if (v && /^\s*나\.\s*업체명\s*:\s*$/.test(l)) return l.replace(/:\s*$/, `: ${v}`);
-      if (lead && l.includes('○○ 업체 섭외')) return l.replace('○○ 업체 섭외', lead);
-      if (d0 && /^\s*다\.\s*이용 기간\s*:\s*0000\.00\.00\./.test(l)) return l.replace('0000.00.00.', d0);
-      return l;
-    }).join('\n');
-  });
-}
-// 새 품의서: 1) 양식 고르기 → 2) 머리 칸 입력 → 엑셀 파일 또는 프로그램에서 작성
-function pmNewDialog() {
-  const shown = PM_TPL.filter(t => !t.hidden), groups = [...new Set(shown.map(t => t.group))];
-  const card = (id, label, hint) => `<button class="pm-tpl" data-tpl="${id}" data-hint="${esc(hint)}" title="${esc(hint)}"><b>${esc(label)}</b></button>`;   // 카드는 제목만 · 설명은 마우스를 올리면 아래 #pmTplHint 줄에
-  // 맨 위: AI·빈 양식·복사 / 자주 쓰는 양식(+ 에메트 견적서) / 조직 지급(따로)
-  const r = modal('새 품의서 — 양식 고르기', `<div class="pm-tplg"><div class="pm-tpls">${card('ai', '✨ AI로 작성', '메모와 견적서·계약서(사진·PDF)를 넣으면 AI가 양식을 골라 제목·본문·세부내역 표·첨부서류까지 채움 · ⚠ 초안을 돕는 보조 기능 (내용은 직접 확인)')}${card('blank', '빈 양식', '1. 내용 · 세부내역 · 첨부서류')}${card('copy', '다른 품의서 복사해서 시작', '이 현장·다른 현장의 지난 품의서를 골라 번호·날짜만 새로')}</div></div>
-      <div class="pm-tplg"><div class="small muted">자주 쓰는 양식</div><div class="pm-tpls">${groups.flatMap(g => shown.filter(t => t.group === g)).map(t => card(t.id, t.label, t.hint)).join('')}${card('emet', '📄 에메트 견적서로 작성', '에메트(집기 임차) 렌탈 견적서 엑셀(xlsb·xlsx)을 고르면 사무집기 임차·연장 품의서를 바로 채움 (회차·기간·품목표·부가세 · AI 요금 없음)')}</div></div>
-      <div class="pm-tplg"><div class="small muted">조직 지급</div><div class="pm-tpls">${card('orgpay', '조직 지급 (차수형)', '판매수수료·계약축하금·인센티브·일비 … 판매내역(세대)을 붙여넣으면 차수·대비표(전회·금회·누계)·이미 지급된 세대 확인 자동')}</div></div>
-      <div id="pmTplHint" class="pm-tplhint">양식에 마우스를 올리면 설명이 여기에 나옵니다.</div>`, [{ label: '취소' }], 'm');
-  const hint = $('#pmTplHint', r), hint0 = hint.textContent;
-  r.querySelectorAll('[data-tpl]').forEach(b => {
-    b.onmouseenter = b.onfocus = () => { hint.innerHTML = `<b>${b.querySelector('b').innerHTML}</b> — ${esc(b.dataset.hint)}`; hint.classList.add('on'); };
-    b.onmouseleave = b.onblur = () => { hint.textContent = hint0; hint.classList.remove('on'); };
-    b.removeAttribute('title');   // 설명 줄이 있으니 브라우저 말풍선은 안 띄움
-  });
-  r.querySelectorAll('[data-tpl]').forEach(b => b.onclick =() => { const id = b.dataset.tpl; closeModal(); if (id === 'ai') pmAiNew(); else if (id === 'emet') pmEmetNew(); else if (id === 'orgpay') orgPayForm(); else if (id === 'copy') pmCopyDialog(); else pmTplForm(id === 'blank' ? null : pmTpl(id)); });
-}
-function pmTplForm(tp0) {
-  if (!FS.ready) return;
-  let tp = tp0;
-  const it0 = tp ? pmFromTpl(tp) : pmNew();
-  const isCard = tp && tp.id === 'opencard', isPeople = tp && (tp.id === 'hire' || tp.id === 'rate');
-  const cards = siteCards();
-  // 보이는 칸은 제목·기안일자만 (번호는 자동, 결제방법·결제일은 양식 기본값) — 나머지는 [더 보기]
-  const body = `<p class="small">${tp ? `<b>${esc(tp.label)}</b> 양식 — 내용·표·첨부서류가 미리 채워집니다.` : '빈 양식'} 회사 양식 엑셀로 <b>${esc(site().folder)}/${DIR.pm}/</b>에 저장합니다 (결재중으로 바꾸면 <b>C. 작성완료</b>로 옮김).</p>
-      <div class="form-grid">
-        <label style="grid-column:span 2">제목<input id="xeTitle" value="${esc(it0.title)}" placeholder="예) 견본주택 전기요금 납부의 건(8월분)"></label>
-        <label>기안일자<input id="xeDate" type="date" value="${it0.date}"></label>
-        ${isPeople ? `<label>표 쓰는 방식<select id="xeKind"><option value="hire" ${tp.id === 'hire' ? 'selected' : ''}>사람별 — 채용 (결재 후 직원 등록)</option><option value="rate" ${tp.id === 'rate' ? 'selected' : ''}>직종별 — 영업팀 단가 (결재 후 인건비 단가)</option></select></label>` : ''}
-        ${isCard ? `<label>사용 시작일<input id="xeFrom" type="date" data-rng="from"></label><label>사용 종료일<input id="xeTo" type="date" data-rng="to"></label>
-          <label>승인 요청 금액 (카드 화면에 사용액과 비교)<input id="xeAmt" class="num"></label>
-          <label>카드 (비우면 전체)<span class="row small" style="gap:8px">${cards.map(c => `<label><input type="checkbox" data-xecard="${esc(c.last4)}"> ${esc(c.last4)}</label>`).join('') || '<span class="muted">등록된 카드 없음</span>'}</span></label>` : ''}
-      </div>
-      ${isCard ? `<p class="small muted" style="margin:6px 0 0">💳 그 기간에 이미 쓴 카드 내역이 있으면 세부내역 표에 구분별로 채워집니다 — 표까지 채우려면 <b>[프로그램에서 작성]</b> (엑셀 파일은 표를 엑셀에서 작성)</p>` : ''}
-      <details style="margin-top:8px"><summary class="small muted" style="cursor:pointer">더 보기 (번호 ${it0.no} · 업체명 · 시행기간 · 결제방법 · 결제일 · 최초 기안번호)</summary>
-      <div class="form-grid" style="margin-top:6px">
-        <label>번호<input id="xeNo" class="num" value="${it0.no}"></label>
-        <label>업체명<input id="xeVendor" value="${esc(it0.vendor)}"></label>
-        <label>시행기간<input id="xePeriod" data-rng="text" autocomplete="off" placeholder="예) 2026.08.16.~2026.08.31."></label>
-        <label>결제방법<select id="xePay">${['계좌이체', '법인카드', '전도금', '현금', '기타'].map(x => `<option ${x === it0.payMethod ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
-        <label>결제일<input id="xePayDate" value="${esc(it0.payDate)}" placeholder="비우면 '자금집행일'"></label>
-        <label>최초 기안번호 (연속 품의일 때)<input id="xeFirst" placeholder="예) YS-○○현장2512-54"></label>
-      </div></details>`;
-  const read = r => {
-    const v = id => ($('#' + id, r) || {}).value || '';
-    const it = tp ? pmFromTpl(tp, { useFrom: v('xeFrom'), useTo: v('xeTo') }) : pmNew();
-    Object.assign(it, { no: toNum(v('xeNo')) || it0.no, date: v('xeDate') || it0.date, title: v('xeTitle').trim(), vendor: v('xeVendor').trim(), period: v('xePeriod').trim(), payMethod: v('xePay'), payDate: v('xePayDate').trim(), firstNo: v('xeFirst').trim() });
-    if (isCard) { it.useFrom = v('xeFrom'); it.useTo = v('xeTo'); it.amount = toNum(v('xeAmt')); it.useCards = [...r.querySelectorAll('[data-xecard]:checked')].map(x => x.dataset.xecard); if (it.useFrom && !it.period) it.period = `${it.useFrom.replace(/-/g, '.')}.~${(it.useTo || '').replace(/-/g, '.')}.`; pmFillCard(it, it.blocks, false); }   // 이미 쓴 카드 내역이 있으면 세부내역에 바로 채움
-    it.docNo = pmDocNo(it.no, it.date);
-    return it;
-  };
-  const root = modal(`새 품의서 — ${tp ? tp.label : '빈 양식'}`, body, [
-    { label: '취소' },
-    { label: '프로그램에서 작성', onClick: r => { const it = read(r); setTimeout(() => pmEditor(it), 0); } },
-    { label: '엑셀 파일 만들기', cls: 'primary', onClick: async r => {
-      const it = read(r); it.kind = 'excel';
-      try { it.file = await pmWriteExcel(await pmTemplateBytes(), it, 'new'); } catch (e) { toast('엑셀 파일을 만들지 못했습니다: ' + e.message); return true; }
-      pmPut(it); save(); render(); pmFileInfo(it, tp ? '양식의 1. 내용 · 첨부서류(○)를 채웠습니다. 세부내역 표는 엑셀에서 작성하세요.' : ''); return true;
-    } }]);
-  const kind = $('#xeKind', root);
-  if (kind) kind.onchange = () => {   // 사람별(채용) ↔ 직종별(영업팀 단가): 제목이 기본값 그대로면 같이 바꿈
-    const t = $('#xeTitle', root), old = tp; tp = pmTpl(kind.value) || tp;
-    if (!t.value.trim() || t.value === old.title) t.value = tp.title;
-  };
-}
-// 다른 품의서 복사 (이 현장·다른 현장) — 번호·날짜는 새로, 현장 이름은 이 현장으로
-function pmCopyDialog() {
-  const all = db.sites.flatMap(st => pmAll(st.id).filter(p => p.kind === 'general' || p.kind === 'excel').map(p => ({ p, st })))
-    .sort((a, b) => (a.st.id === db.cur ? 0 : 1) - (b.st.id === db.cur ? 0 : 1) || String(b.p.date).localeCompare(String(a.p.date)));
-  if (!all.length) { toast('복사할 품의서가 없습니다. 기존 품의서 엑셀을 현장 폴더/A. 기안품의/C. 작성완료 에 넣고 [엑셀·스캔본 다시 읽기]를 하면 목록에 나옵니다.'); return; }
-  const rowsHtml = q => all.filter(x => !q || (x.p.title + x.p.vendor + x.st.name).includes(q)).slice(0, 150).map(x => `<tr><td class="small">${esc(x.st.name)}</td><td class="num">${esc(x.p.no)}</td><td><a href="#" data-cp="${x.st.id}|${x.p.id}">${esc(x.p.title || '(제목 없음)')}</a> ${x.p.kind === 'excel' ? '<span class="badge">엑셀</span>' : ''}</td><td class="small">${esc(x.p.vendor || '')}</td><td class="small">${esc(x.p.date || '')}</td></tr>`).join('');
-  const r = modal('다른 품의서 복사해서 시작', `<input id="cpQ" placeholder="제목·업체·현장 검색 (예: 숙소, 임차, 분양대행)" class="inp" style="width:100%;margin-bottom:8px">
-      <div class="tbl-wrap" style="max-height:55vh"><table class="t"><thead><tr><th>현장</th><th>번호</th><th>제목</th><th>업체</th><th>기안일자</th></tr></thead><tbody id="cpRows">${rowsHtml('')}</tbody></table></div>
-      <p class="muted small">내용·표를 복사하고 번호·날짜는 새로, 현장 이름은 ${esc(site().name)}(으)로 바꿉니다.</p>`, [{ label: '취소' }]);
-  const bind = () => r.querySelectorAll('[data-cp]').forEach(a => a.onclick = ev => { ev.preventDefault(); const [sid, pid] = a.dataset.cp.split('|'); const x = all.find(y => y.st.id === sid && y.p.id === pid); closeModal(); if (x) pmCopyFrom(x.p, x.st); });
-  $('#cpQ', r).oninput = ev => { $('#cpRows', r).innerHTML = rowsHtml(ev.target.value.trim()); bind(); };
-  bind();
-}
-const siteNameSwap = (src, dst) => { const pairs = [[src.fullName, dst.fullName || dst.name], [src.name, dst.name]].filter(([a, b]) => a && b && a !== b && String(a).length >= 2); return v => pairs.reduce((t, [a, b]) => String(t).split(a).join(b), v); };
-async function pmCopyFrom(src, srcSite) {
-  const swap = siteNameSwap(srcSite, site());
-  const keep = { title: swap(src.title || ''), vendor: src.vendor || '', payMethod: src.payMethod, payDate: src.payDate || '', claim: src.claim, budget: src.budget, tpl: src.tpl, period: '' };
-  if (src.kind === 'excel') {
-    let bytes; try { bytes = new Uint8Array(await (await (await fileAt(`${srcSite.folder}/${src.file}`, false)).getFile()).arrayBuffer()); } catch (e) { toast('원본 엑셀 파일을 찾을 수 없습니다: ' + src.file); return; }
-    const it = pmNew({ kind: 'excel', blocks: [], ...keep }); it.docNo = pmDocNo(it.no, it.date);
-    try { it.file = await pmWriteExcel(bytes, it, 'copy', swap); } catch (e) { toast('엑셀 파일을 만들지 못했습니다: ' + e.message); return; }
-    pmPut(it); save(); render(); pmFileInfo(it, `${srcSite.name} ${src.no}번 품의서를 복사했습니다 (번호·기안일자·현장 정보·결재라인을 이 현장 것으로 바꿈). 내용은 엑셀에서 고치세요.`);
-    return;
-  }
-  const blocks = JSON.parse(JSON.stringify(pmBlocks(src))).map(b => { if (b.type === 'text') b.text = swap(b.text || ''); if (b.type === 'table') b.rows = (b.rows || []).map(r => r.map(swap)); if (b.type === 'attach') (b.items || []).forEach(a => { delete a.files; }); return b; });   // 📎 첨부 파일은 이번 건 것으로 새로
-  const it = pmNew({ ...keep, blocks, noExpense: src.noExpense }); it.docNo = pmDocNo(it.no, it.date);
-  if (srcSite.id !== db.cur) it.blocks = it.blocks.filter(b => b.type !== 'image' || !b.rel);   // 다른 현장 그림 파일은 따라오지 않음
-  pmEditor(it); toast('복사했습니다. 내용을 이번 건에 맞게 고치고 저장하세요.');
-}
-// 인건비·월결제·전도금 자금청구서를 인쇄할 때 대장에 같이 등록 (번호 공유)
-function pmRegisterDoc(kind, ym, docNo, date, amount, title) {
-  const no = kind === 'cash' ? `J${pad2(toNum((String(docNo).match(/-J(\d+)\s*$/i) || [])[1]) || pmNextJ())}` : toNum((String(docNo).match(/-(\d+)\s*$/) || [])[1]) || pmNextNo();
-  const ex = pmAll().find(p => p.kind === kind && p.linkYm === ym);
-  const item = ex ? { ...ex } : pmNew({ kind, linkYm: ym, blocks: [] });
-  delete item._ym;
-  Object.assign(item, { no, docNo, date, amount, title, vendor: item.vendor || '' });
-  if (item.status === '작성중') item.status = '결재중';
-  pmPut(item); save();
-}
-function pmDocNoFor(kind, ym, date) {   // 자금청구서 인쇄창 기본 문서번호
-  const ex = pmAll().find(p => p.kind === kind && p.linkYm === ym);
-  if (ex) return ex.docNo;
-  return kind === 'cash' ? pmDocNoJ(pmNextJ(), date || todayStr()) : pmDocNo(pmNextNo(), date || todayStr());
-}
-const pmDetailTotal = d => {   // 대장 금액: "(금회)" 열 → 없으면 누계·단가를 뺀 마지막 금액 열
-  if (!d || !d.cols) return 0;
-  let ci = d.cols.findIndex(c => /금회/.test(c));
-  const has = j => (d.rows || []).some(r => toNum(r[j]));   // 값이 있는 열 (전기요금 1월·2월·3월 표에서 아직 빈 2월·3월은 건너뜀)
-  const lastOf = re => { const c2 = d.cols.map((c, j) => [String(c || ''), j]).filter(([c]) => re.test(c) && !/누계|단가/.test(c)), v = c2.filter(([, j]) => has(j)); return v.length ? v[v.length - 1][1] : c2.length ? c2[c2.length - 1][1] : -1; };
-  if (ci < 0) ci = lastOf(/금액|합계|청구/);
-  if (ci < 0) ci = lastOf(/최종|확정/);   // 협의 단계별 표 (최초 0.9% · 변경 0.7% · 최종 0.5%) = 최종 열
-  if (ci < 0) ci = lastOf(/\d+\s*(월|차)/);   // 월별·회차별 표 (수도요금 4월·5월·6월 …) = 마지막 달·회차
-  if (ci < 0) ci = lastOf(/^\s*(계|총계)\s*$/);   // 날짜별 표 (오픈기간 카드 12/22 … | 계) = 계 열
-  if (ci < 0) return 0;
-  const lab = r => String(r[0] || '').trim(), hap = (d.rows || []).find(r => /^(합계|합\s*계|총계)$/.test(lab(r)));   // 표에 합계 줄이 있으면 그 값 (계·부가세·합계 겹쳐 더하지 않게)
-  return hap ? toNum(hap[ci]) : sum((d.rows || []).filter(r => !/^(계|소계)$/.test(lab(r))), r => toNum(r[ci]));
-};
 
-/* 선지급 표시 */
-function pmFlags(p) {
-  const out = [];
-  if (p.status === '결재완료' && !(p.scans || []).length && p.scanExceptionReason) out.push(`<span class="badge" title="스캔본 없이 결재완료로 바꿀 때 적은 증빙 보관 위치·사유">스캔본 없음 · ${esc(p.scanExceptionReason)}</span>`);
-  const tp = pmTpl(p.tpl); if (tp) out.push(`<span class="badge" title="품의서 양식">${esc(tp.label)}</span>`);
-  const na = pmAssets(p).length; if (na) out.push(`<a href="#" class="badge ok" data-act="goto" data-tab="asset" title="이 품의서로 자산·집기 대장에 등록한 품목">자산 ${na}</a>`);   // 12c 자산 연동
-  return out.length ? `<div class="chips small" style="margin-top:3px">${out.join(' ')}</div>` : '';
-}
-function pmLinkBtn(p) {
-  const tp = pmTpl(p.tpl); if (!tp || !PM_LINK[tp.link]) return '';
-  const ok = p.status === '결재완료';
-  return `<button class="btn ${ok ? '' : 'ghost'} sm" data-act="pmLink" data-id="${p.id}" title="${ok ? '' : '결재 전입니다. 결재완료 후 반영을 권장합니다 · '}${PM_LINK[tp.link]}">${ok ? '↪ ' : ''}${PM_LINK[tp.link].replace(/로 반영|에 등록|로 등록/, '')}</button>`;
-}
-/* 결재된 품의 → 다른 화면에 반영: 채용 → 직원 명단 · 영업팀 단가 → 인건비 단가 · 업체 섭외/집기 → 월결제 거래처 */
-function pmTableRows(it, want, tb) {   // 첫 표(또는 넘겨 준 표 tb)에서 열 이름으로 값 뽑기
-  tb = tb || pmBlocks(it).find(b => b.type === 'table' && b.title !== '신규업체 등록사항') || it.xlTable; if (!tb) return [];   // 엑셀 품의서는 읽어 둔 세부내역 표(xlTable)
+/* ---------- 지출결의서 업체별 줄 (세부내역 표의 업체 열) ---------- */
+const pmCmpVendors = b => [...new Set((b.cols || []).filter(c => String(c).includes('|')).map(c => String(c).split('|')[0]))];
+function pmTableRows(it, want, tb) {   // 표에서 열 이름으로 값 뽑기 · 비교견적 표는 확정 업체 열
+  if (!tb) return [];
   const ci = Object.fromEntries(Object.entries(want).map(([k, re]) => [k, tb.cols.findIndex(c => re.test(String(c).replace(/\s/g, '')))]));
-  // 비교견적 표: 업체명 = 확정(업체명) 머리글, 금액 = 확정 업체의 금액 열 (업체1·2… 열은 읽지 않음)
   const cg = pmCmpVendors(tb).find(g => /^확정/.test(g)), fixName = cg ? ((cg.match(/^확정\s*\((.+)\)$/) || [])[1] || '').replace(/^업체명$/, '') : '';
   if (cg) Object.keys(ci).forEach(k => { const c = tb.cols[ci[k]]; if (c !== undefined && String(c).includes('|')) ci[k] = -1; });
   if (cg && 'amount' in ci) ci.amount = tb.cols.findIndex(c => String(c).startsWith(cg + '|') && /금액/.test(c));
   return (tb.rows || []).map(r => Object.fromEntries(Object.entries(ci).map(([k, i]) => [k, i >= 0 ? String(r[i] ?? '').trim() : '']))).filter(x => Object.values(x).some(Boolean))
     .map(x => (cg && 'name' in x && !x.name ? { ...x, name: fixName } : x));
 }
-// 단가 적용일: 본문 "조정기간 : 2026.08.18.부터" → 없으면 시행기간 시작일(pmStartDate: "2026.08.18. ~ PJT종료 시") → 2026-08-18
-function pmApplyDate(it) {
-  const txt = pmBlocks(it).filter(b => b.type === 'text').map(b => b.text || '').join('\n');
-  const m = txt.match(/(?:조정기간|적용일|시행일|변경일)[^\d\n]{0,12}(20\d{2})\s*[.\-\/년]\s*(\d{1,2})\s*[.\-\/월]\s*(\d{1,2})/);
-  return m ? `${m[1]}-${pad2(+m[2])}-${pad2(+m[3])}` : pmStartDate(it);   // 없으면 시행기간 시작일
-}
-// "주 5일 240만원" · "월 750만원" · "2,500,000" → 원 (마지막 금액)
-const pmMoney = v => { const s = String(v ?? '').replace(/\s/g, ''), ms = [...s.matchAll(/([\d,.]+)(만)?원/g)]; if (ms.length) { const x = ms[ms.length - 1]; return Math.round(toNum(x[1]) * (x[2] ? 10000 : 1)); } return /^[\d,.]+$/.test(s) ? toNum(s) : 0; };
-function pmLinkDialog(it) {
-  const tp = pmTpl(it.tpl); if (!tp) return;  const inp = (k, i, v, w = 110, cls = '') => `<input data-lk="${k}" data-i="${i}" value="${esc(v ?? '')}" class="${cls}" style="width:${w}px">`;
-  const ptSel = (i, v) => `<select data-lk="payType" data-i="${i}">${PAY_TYPES.filter(x => x !== '제외').map(x => `<option ${x === v ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
-  const pt = v => (/월/.test(v) ? '월급' : '일급');
-  let rows, head, rowHtml, note, apply;
-  const blank = n => Array.from({ length: n }, () => ({}));
-  if (tp.link === 'staff') {
-    // 채용 품의 + 인건비 조정 품의(영종 89·127 "○○ 인건비 조정의 건": 기존급여(월) → 조정급여(월), 조정기간 …부터)
-    // 새 이름 → 직원 등록 · 이미 있는 이름 → 적용일부터 새 단가 (달 중간이면 그 달은 앞뒤로 나눠 계산, 11_pay payApplyChange)
-    const tb = pmBlocks(it).find(b => b.type === 'table' && b.title !== '신규업체 등록사항') || it.xlTable;
-    const newHead = tb ? (tb.cols.find(c => /조정|변경후|변경\s*급여/.test(String(c))) || tb.cols.find(c => /급여단가|단가|급여/.test(String(c))) || '') : '';
-    rows = pmTableRows(it, { name: /성명|이름/, team: /직종|구분/, title: /직급|직책/, payType: /지급형태/, rate: /급여단가|단가|급여/, neu: /조정|변경후|변경급여/, old: /기존/, meal: /식대/, start: /시작일|적용일/ });
-    if (!rows.length) rows = blank(3);
-    const start0 = pmApplyDate(it) || `${state.ym}-01`;
-    const staffOf = name => siteStaff(true).find(s => s.name === String(name || '').trim());
-    const typeOf = r => { const t = `${r.payType || ''} ${r.neu || ''}`; return /일급|일당|\(일\)/.test(t) ? '일급' : /월급|\(월\)|^월/.test(t) || /\(월\)|월/.test(newHead) ? '월급' : /\(일\)|일/.test(newHead) ? '일급' : pt(r.payType); };
-    const rateOf = r => { const v = pmMoney(r.neu || r.rate); return v ? fmt(v) : (r.neu || r.rate || ''); };
-    const dateOf = r => { const m = String(r.start || '').match(/(20\d{2})\s*[.\-\/]\s*(\d{1,2})\s*[.\-\/]\s*(\d{1,2})/); return m ? `${m[1]}-${pad2(+m[2])}-${pad2(+m[3])}` : start0; };
-    const nowOf = name => { const p = staffOf(name); if (!p) return '<span class="muted">새 직원</span>'; const d = payDefaults(p); return `${esc(d.payType)} ${fmt(d.rate)}`; };
-    head = '<th></th><th>성명</th><th>구분(팀)</th><th>직급</th><th>지금</th><th>지급형태</th><th>급여단가</th><th>식대단가</th><th title="이미 있는 직원: 이 날부터 새 단가 (달 중간이면 그 달은 나눠 계산)">적용일</th>';
-    rowHtml = (r, i) => `<td><input type="checkbox" data-lk="on" data-i="${i}" checked></td><td>${inp('name', i, r.name, 80)}</td><td>${inp('team', i, r.team, 90)}</td><td>${inp('title', i, r.title, 60)}</td><td class="small" style="white-space:nowrap">${r.name ? nowOf(r.name) : ''}${r.old ? `<div class="muted">품의 기존: ${esc(r.old)}</div>` : ''}</td><td>${ptSel(i, typeOf(r))}</td><td>${inp('rate', i, rateOf(r), 100, 'num')}</td><td>${inp('meal', i, r.meal, 70, 'num')}</td><td><input type="date" data-lk="date" data-i="${i}" value="${esc(dateOf(r))}"></td>`;
-    note = '새 이름은 현장 인건비 직원으로 등록합니다. <b>이미 있는 직원은 적용일부터 새 단가</b>로 바뀝니다 — 1일이면 그 달부터, 달 중간이면 그 달은 적용일 앞뒤로 나눠 계산 (일급 = 출근일 × 일급, 월급 = 월급 × 일수 / 그 달 일수). 다음 달부터는 새 단가로 이어집니다.';
-    apply = (vals) => {
-      let add = 0; const chg = [];
-      vals.forEach(v => {
-        if (!v.name) return;
-        const rate = toNum(v.rate), meal = v.meal !== '' ? { mealRate: toNum(v.meal) } : {};
-        let p = staffOf(v.name);
-        if (!p) { p = { id: uid(), siteId: db.cur, name: v.name, team: v.team, title: v.title || '', active: true, kind: '현장' }; db.staff.push(p); add++; p.pay = Object.assign(p.pay || {}, { payType: v.payType, ...(rate ? { rate } : {}), ...meal }); return; }
-        if (!p.team && v.team) p.team = v.team;
-        if (v.title && v.title !== p.title) p.title = v.title;   // 직급 (품의 표 "직급" 칸 — 승진 품의면 바뀜)
-        if (rate && /^\d{4}-\d{2}-\d{2}$/.test(v.date)) chg.push(`${p.name} ${payApplyChange(p, v.date, v.payType, rate, meal)} ${v.payType} ${fmt(rate)}`);
-        else p.pay = Object.assign(p.pay || {}, { payType: v.payType, ...(rate ? { rate } : {}), ...meal });
-      });
-      return [add ? `직원 ${add}명 등록` : '', chg.length ? `단가 변경: ${chg.join(' · ')}` : ''].filter(Boolean).join(' · ') || '바뀐 것 없음';
-    };
-  } else if (tp.link === 'rate') {
-    rows = pmTableRows(it, { job: /직종|구분/, company: /업체/, payType: /지급형태/, rate: /급여단가|단가/, meal: /식대/ });
-    if (!rows.length) rows = blank(4);
-    head = '<th></th><th>직종(구분)</th><th>업체명</th><th>지급형태</th><th>급여단가</th><th>식대단가</th><th>맞는 직원</th>';
-    const match = job => siteStaff(true).filter(s => s.kind === '현장' && job && normLabel(s.team) && (normLabel(s.team).includes(normLabel(job)) || normLabel(job).includes(normLabel(s.team)))).length;
-    rowHtml = (r, i) => `<td><input type="checkbox" data-lk="on" data-i="${i}" ${r.rate || r.company ? 'checked' : ''}></td><td>${inp('job', i, r.job, 90)}</td><td>${inp('company', i, r.company, 120)}</td><td>${ptSel(i, pt(r.payType))}</td><td>${inp('rate', i, r.rate, 100, 'num')}</td><td>${inp('meal', i, r.meal, 80, 'num')}</td><td class="num muted">${match(r.job)}명</td>`;
-    note = `구분 이름에 직종이 들어간 현장 직원의 기본 단가가 바뀝니다 (예: 직종 "상담사" → 구분 "상담사팀"). 나중에 등록하는 사람도 이 단가로 시작합니다.<br>
-      <label>인건비 표 적용일 <input type="date" id="lkFrom" value="${esc(pmApplyDate(it) || `${state.ym}-01`)}"></label> — 이 날부터 인건비에 적용 (달 중간이면 그 달은 앞뒤로 나눠 계산) · 비우면 기본 단가만 바꿈`;
-    apply = (vals, root) => {
-      const s = site(); s.rateTable = vals.filter(v => v.job).map(v => ({ job: v.job, company: v.company, payType: v.payType, rate: toNum(v.rate) || '', meal: v.meal === '' ? '' : toNum(v.meal) }));
-      const from = $('#lkFrom', root).value; let n = 0;
-      siteStaff(true).filter(p => p.kind === '현장').forEach(p => {
-        const r = s.rateTable.find(x => normLabel(p.team) && (normLabel(p.team).includes(normLabel(x.job)) || normLabel(x.job).includes(normLabel(p.team)))); if (!r) return;
-        const extra = { ...(r.company ? { company: r.company } : {}), ...(r.meal !== '' ? { mealRate: r.meal } : {}) };
-        n++;
-        if (from && r.rate !== '') payApplyChange(p, from, r.payType, r.rate, extra);   // 11_pay: 1일이면 그 달부터, 아니면 그 달 나눠 계산
-        else { p.pay = Object.assign(p.pay || {}, extra, { payType: r.payType }); if (from) Object.assign(payRec(db.cur, from.slice(0, 7), p), extra); }
-      });
-      return `단가표 ${s.rateTable.length}개 직종 저장 · 직원 ${n}명 ${from ? `${from.slice(5).replace('-', '/')}부터 ` : '기본 '}단가 반영`;
-    };
-  } else {
-    rows = pmTableRows(it, { subject: /과목/, name: /업체/, desc: /내역|품목|구분/, amount: /월금액|금액|합계/ });
-    if (!rows.some(r => r.name)) rows = [{ subject: tp.id === 'rent' ? '임차료' : '', name: it.vendor || '', desc: String(it.title || '').replace(/의\s*건.*$|에\s*관한.*$/, ''), amount: String(pmAmount(it) || '') }];
-    rows.forEach(r => { if (!r.name) r.name = it.vendor || ''; });
-    head = '<th></th><th>과목</th><th>업체명</th><th>거래내역</th><th>월 금액</th><th></th>';
-    const exists = r => db.vendors.some(v => v.siteId === db.cur && v.active !== false && v.name === r.name && (!r.desc || v.desc === r.desc));
-    rowHtml = (r, i) => `<td><input type="checkbox" data-lk="on" data-i="${i}" ${exists(r) || !r.name ? '' : 'checked'}></td><td><input data-lk="subject" data-i="${i}" value="${esc(r.subject)}" list="subjList2" style="width:100px"></td><td>${inp('name', i, r.name, 130)}</td><td>${inp('desc', i, r.desc, 180)}</td><td>${inp('amount', i, r.amount, 100, 'num')}</td><td class="small muted">${exists(r) ? '이미 있음' : ''}</td>`;
-    note = `<datalist id="subjList2">${MONTHLY_SUBJECTS.map(x => `<option>${x}</option>`).join('')}</datalist>월결제 탭의 매월 결제처로 추가합니다.<br><label><input type="checkbox" id="lkAmt"> 월 금액을 작업월(${ymLabel(state.ym)}) 월결제 금액(유성)에도 넣기</label>`;
-    apply = (vals, root) => {
-      const vs = db.vendors.filter(v => v.siteId === db.cur); let order = vs.length ? Math.max(...vs.map(v => v.order ?? 0)) + 1 : 0, n = 0;
-      const withAmt = $('#lkAmt', root).checked, m = monthOf(db.cur, state.ym);
-      vals.forEach(v => { if (!v.name) return; let x = db.vendors.find(y => y.siteId === db.cur && y.name === v.name && (y.desc || '') === v.desc); if (!x) { x = { id: uid(), siteId: db.cur, subject: v.subject, name: v.name, desc: v.desc, ref: it.docNo || '', active: true, order: order++ }; db.vendors.push(x); n++; } else x.active = true; if (withAmt && toNum(v.amount) && !m.closed) { const r = m.rows[x.id] = m.rows[x.id] || {}; r.ys = toNum(v.amount); } });
-      return `월결제 거래처 ${n}곳 추가`;
-    };
+const PM_NOVAT = /면세|비과세|부가세\s*(없음|제외|미포함)|VAT\s*(없음|제외)/i;
+/* 업체가 여러 곳이면 업체별로 한 줄씩 — 업체 칸이 빈 줄 = 바로 위 업체 · 계·합계 줄은 뺌 · 업체 없는 부가세 줄 하나 = 업체별 금액 비율로 나눔
+   임차 표(호실 열) = 호실·구분마다 한 줄 (회사 샘플 "113호 보증금/임대인") */
+function pmExpGroups(it) {
+  const want = { item: /^(구분|품목|과목|직종|내역|품명)/, name: /업체|임대인|거래처/, amount: /금액/, room: /호실|소재지/, note: /^비고/ };
+  for (const tb of (it.blocks || []).filter(b => b.type === 'table' && b.title !== '신규업체 등록사항')) {
+    const rows = pmTableRows(it, want, tb); if (!rows.some(r => r.name)) continue;
+    const per = (tb.cols || []).some(c => want.room.test(String(c).replace(/\s/g, '')));
+    const g = new Map(), vats = []; let last = '', room = '';
+    rows.forEach(r => {
+      if (/^(계|소계|합계|합\s*계|총계|VAT합계)$/.test(r.item.replace(/\s/g, ''))) return;
+      const amt = toNum(r.amount); if (r.name) last = r.name; if (r.room) room = r.room;
+      if (!amt) return;
+      if (!r.name && /^(부가세|부가가치세|VAT)/i.test(r.item)) { vats.push({ last, amt }); return; }
+      const a = last || it.vendor || '', byRoom = per && /보증금|임차|월세|임대료/.test(r.item);
+      const key = per ? `${a}|${byRoom ? room : ''}|${r.item}` : a, x = g.get(key) || { a, items: [], amount: 0, ...(per ? { label: [byRoom ? room : '', r.item].filter(Boolean).join(' ') } : {}) };
+      x.amount += amt; if (r.item && !x.items.includes(r.item)) x.items.push(r.item); x.novat = (x.novat !== false) && PM_NOVAT.test(r.note); g.set(key, x);
+    });
+    const list = [...g.values()]; if (list.length < 2) return list;
+    if (vats.length === 1) {
+      const V = vats[0].amt, base = list.filter(x => !x.novat && !/보증금/.test(x.label || x.items.join(''))), on = base.length ? base : list, S = sum(on, x => x.amount); let left = V;
+      on.forEach((x, k) => { const v = k === on.length - 1 ? left : Math.round(V * x.amount / S); x.amount += v; left -= v; });
+    } else vats.forEach(v => { const x = [...g.values()].reverse().find(y => y.a === v.last && !/보증금/.test(y.label || '')) || g.get(v.last); if (x) x.amount += v.amt; });
+    return list;
   }
-  modal(`${PM_LINK[tp.link]} — ${it.no}번 ${it.title || ''}`, `${it.status !== '결재완료' ? '<div class="banner warn small">아직 결재완료가 아닙니다. 결재 후 반영하는 것을 권장합니다.</div>' : ''}
-      <div class="tbl-wrap"><table class="t"><thead><tr>${head}</tr></thead><tbody>${rows.map((x, i) => `<tr>${rowHtml(x, i)}</tr>`).join('')}</tbody></table></div>
-      <p class="small muted">${note}</p>${it.kind === 'excel' ? '<p class="small muted">엑셀 품의서는 표 내용을 읽지 않으므로 위 칸에 직접 입력하세요.</p>' : ''}`, [
-    { label: '취소' },
-    { label: '반영', cls: 'primary', onClick: root => {
-      const vals = rows.map((_, i) => { const o = {}; root.querySelectorAll(`[data-lk][data-i="${i}"]`).forEach(el => { o[el.dataset.lk] = el.type === 'checkbox' ? el.checked : el.value.trim(); }); return o; }).filter(o => o.on);
-      const msg = apply(vals, root); it.linkedAt = todayStr(); const f = pmFind(it.id); if (f) f.x.linkedAt = it.linkedAt;
-      save(); render(); toast(msg);
-    } }]);
+  return [];
+}
+const pmExpTitle = t => String(t || '').replace(/\s*(?:에\s*관한|에\s*관하여|의)?\s*건(?=\s*(?:\(|$))/, '').trim();   // "수도요금 납부의 건(6월분)" → "수도요금 납부(6월분)"
+function pmExpItems(it) {   // 지출결의서 적요: [{ a: 항목, b: 업체, amount }]
+  const total = toNum(it.amount), line = (a, b, amount) => (b ? { a, b, amount } : { a: '', b: a, amount });
+  const list = pmExpGroups(it);
+  if (list.length < 2) { const x = list[0], one = x && x.items.length === 1 ? x.items[0] : ''; return [line(one || pmExpTitle(it.title), it.vendor || (x && x.a) || '', total)]; }
+  return list.map(x => line(x.label || x.items.join('·') || pmExpTitle(it.title), x.a, x.amount));
 }
 
-/* 손익 반영: 프로그램 품의서 중 지출결의서를 같이 낸 것(결재중·결재완료) → 현장 손익 지출 (12_pl plAuto)
- * 빼는 것: 법인카드·전도금 결제(카드·전도금 내역으로 이미 들어감), 직원·단가·월결제로 반영되는 양식(인건비·월결제로 들어감), [손익에서 빼기] 체크
- * 귀속월 = 자금집행일, 없으면 기안일자 · 항목 = 제목·표 과목으로 임차료 / 복리후생비 / 기타(월경비) */
-/* 회사 방식: 품의 + 지출결의서를 같이 올림 → 그때 지급(손익) / 품의만 올림 → 월결제·인건비 때 지급(그쪽 손익으로 들어감)
- * 엑셀 품의서: 파일 안에 지출결의서 시트가 채워져 있으면(hasExp, 15 pmReadExcel) 자동 반영
- * 품의마다 plMode: '' 자동 · 'on' 반영 · 'off' 빼기 (엑셀 품의 정보 창), 프로그램 품의는 plSkip(작성 창 [손익에서 빼기])도 */
-function pmPlAuto(p) {
-  const tp = pmTpl(p.tpl);
-  if (['법인카드', '전도금'].includes(p.payMethod) || (tp && tp.link) ||!['결재중', '결재완료'].includes(p.status)) return false;
-  if (p.kind === 'general') return !p.noExpense && !p.plSkip;
-  if (p.kind === 'excel') return (p.hasExp !== undefined ? !!p.hasExp : !/매월|매달/.test(p.payDate || '')) && !/채용|단가/.test(p.title || '');   // hasExp: 엑셀에 지출결의서가 채워져 있음 (아직 다시 읽기 전이면 예전 기준)
-  return false;
+/* ================= 기안품의서 양식 (회사 엑셀 양식 21칸 격자 그대로 → 인쇄·엑셀) ================= */
+const pmAttMark = a => (a.ok ? '○' : a.st || '');
+function docPumui(it) {
+  const s = pmSite(), ap = pmApprovers();
+  const apCols = apCols6(ap.length);   // 13: 결재 6칸을 결재자 수로 나눔
+  const td = (cls, cs, rs, html) => `<td class="${cls}"${cs > 1 ? ` colspan="${cs}"` : ''}${rs > 1 ? ` rowspan="${rs}"` : ''}>${html}</td>`;
+  const L = (txt, cs, rs) => td('pf-l', cs, rs, txt), V = (txt, cs, rs, c = '') => td('pf-v ' + c, cs, rs, txt);
+  const head = `<table class="pf-grid"><colgroup>${'<col style="width:4.7619%">'.repeat(21)}</colgroup>
+      <tr class="r-title"><td colspan="4" class="pf-logo"><img src="lib/yusung_logo.jpg" alt=""></td><td colspan="17" class="pf-title">기 안 품 의 서</td></tr>
+      <tr class="r-h">${L('기안 번호', 2, 2)}${V(esc(it.docNo), 5, 2, 'b')}${L('최초<br>기안번호', 2, 2)}${V(esc(it.firstNo || ''), 5, 2, 'b')}<td rowspan="6" class="pf-gyeol"><span>결</span><span>재</span></td>${ap.map((a, i) => td('pf-at', apCols[i], 1, esc(a.title))).join('')}</tr>
+      <tr class="r-h">${ap.map((a, i) => td('pf-an', apCols[i], 1, esc(a.name))).join('')}</tr>
+      <tr class="r-h">${L('프로젝트명', 2, 2)}${V(esc(s.fullName || s.name), 5, 2, 'b')}${L('실무책임자', 2, 2)}${V(`${esc(s.manager || '')} ${signHtml()}`, 5, 2, 'b')}${ap.map((a, i) => td('pf-sg' + (a.name ? '' : ' x'), apCols[i], 4, '')).join('')}</tr>
+      <tr class="r-h"></tr>
+      <tr class="r-h">${L('기안일자', 2, 2)}${V(esc(it.date || ''), 5, 2, 'b')}${L('시행기간', 2, 2)}${V(esc(it.period || ''), 5, 2, 'b')}</tr>
+      <tr class="r-h"></tr>
+      <tr class="r-b">${L('제목', 2)}${V(esc(it.title || ''), 13, 1, 'left b')}${ap.map((a, i) => td('pf-sg2', apCols[i], 2, '')).join('')}</tr>
+      <tr class="r-b">${L('업체명', 2)}${V(esc(it.vendor || ''), 13, 1, 'left')}</tr>
+      <tr class="r-b">${L('결제방법', 2)}${V(esc(it.payMethod || ''), 3)}${L('결제일', 2)}${V(esc(it.payDate || '자금집행일'), 3)}${L('청구여부', 2)}${V(esc(it.claim || ''), 4)}${L('예산심의한도', 2)}${V(esc(it.budget || '-'), 3)}</tr>
+    </table>`;
+  let n = 0;
+  const secHead = (b, html) => `<div class="pf-sec"><span class="pf-no">${b.num ? `${++n}.` : ''}</span><span>${html}</span></div>`;
+  const lineDivs = arr => arr.filter(l => l.trim()).map(l => `<div class="pf-line">${esc(l).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')}</div>`).join('');
+  const tableHtml = b => {
+    const cols = (b.cols || []).map(c => String(c || ''));
+    if (!cols.length) return '';
+    const two = cols.some(c => c.includes('|'));
+    const isTot = r => /^(계|소계|부가세|합계|합\s*계|총계|VAT)$/.test(String(r[0] || '').trim());
+    const isDay = v => /^\d{2,4}\.\d{1,2}\.\d{1,2}\.?$/.test(String(v).trim());   // 2026.01.31. = 날짜 (금액으로 읽지 않음)
+    const numCol = cols.map((c, j) => { const vs = (b.rows || []).filter(r => !isTot(r)).map(r => String(r[j] ?? '').trim()).filter(Boolean);
+      return j > 0 && vs.some(v => Math.abs(toNum(v)) >= 1000) && vs.every(v => /^-?[\d,.]+$|^-$/.test(v) && !isDay(v)); });
+    const isNum = j => /금액|지급액|단가|합계|누계|청구|수량|\d+월|\d+차|계(?!약)|요금|금회|보증금|일시금/.test(cols[j]) || numCol[j];   // 계약일자·계약자는 숫자 칸 아님
+    // 두 줄 머리글: 같은 윗칸(업체명 등)이 이어지면 하나로 합침 · "확정" 칸은 굵게 테두리
+    const grp = c => (c.includes('|') ? c.split('|')[0] : null), pick = j => /^확정/.test(grp(cols[j]) || '');
+    const eh = t => esc(t).replace(/\n/g, '<br>');
+    const h1 = cols.map((c, j) => { const [a, x] = c.split('|');
+      if (!two) return `<th>${eh(a)}</th>`;
+      if (x === undefined) return `<th rowspan="2">${eh(a)}</th>`;
+      if (j > 0 && grp(cols[j - 1]) === a) return '';
+      let k = 1; while (grp(cols[j + k] || '') === a) k++;
+      return `<th colspan="${k}"${pick(j) ? ' class="pick"' : ''}>${eh(a)}</th>`; }).join('');
+    const h2 = two ? cols.map((c, j) => { const x = c.split('|')[1]; return x !== undefined ? `<th${pick(j) ? ' class="pick"' : ''}>${eh(x)}</th>` : ''; }).join('') : '';
+    const firstNum = Math.max(1, cols.findIndex((c, j) => j > 0 && isNum(j) && !/수량|단위/.test(c)));
+    const labSpan = (() => { const q = cols.findIndex((c, j) => j > 0 && /수량/.test(c)); return q > 0 ? q : firstNum; })();
+    const cell = (v, j, sp = '') => { const t = String(v ?? '').trim(); const num = isNum(j) && /^-?[\d,.]+$/.test(t) && !isDay(t); return `<td${sp} class="${num ? 'num' : 'center'}${pick(j) ? ' pick' : ''}">${num ? fmt(toNum(t)) : esc(t).replace(/\n/g, '<br>')}</td>`; };
+    const R = (b.rows || []).filter(r => r.some(v => String(v ?? '').trim()));
+    const body = R.map(r => isTot(r)
+      ? `<tr class="pf-tot">${pwTotCells(r[0], cols.map((c, j) => (j ? r[j] ?? '' : '')), cols.length, (x, j) => cell(x, j), (cs, t) => `<td${cs > 1 ? ` colspan="${cs}"` : ''} class="center">${t}</td>`)}</tr>`   // 계·부가세·합계: 가로로 합침
+      : `<tr>${cols.map((c, j) => cell(r[j], j)).join('')}</tr>`).join('');
+    return `<table class="pf-detail${cols.length > 9 ? ' wide' : ''}"><thead><tr>${h1}</tr>${two ? `<tr>${h2}</tr>` : ''}</thead><tbody>${body}</tbody></table>`;
+  };
+  const attachHtml = b => {
+    const att = (b.items || []).filter(a => a.name);
+    const rows = []; for (let i = 0; i < Math.max(1, att.length); i += 3) rows.push(att.slice(i, i + 3));
+    return `<table class="pf-att"><colgroup>${[5, 1, 5, 1, 6, 1].map(w => `<col style="width:${(w / 19 * 100).toFixed(2)}%">`).join('')}</colgroup>
+        <tr><th>구분</th><th>확인</th><th>구분</th><th>확인</th><th>구분</th><th>확인</th></tr>
+        ${rows.map(r => `<tr>${[0, 1, 2].map(i => r[i] ? `<td>${esc(r[i].name)}</td><td>${esc(pmAttMark(r[i]))}</td>` : '<td></td><td></td>').join('')}</tr>`).join('')}</table>`;
+  };
+  const blockHtml = b => {
+    const noteHtml = b.note ? `<div class="pf-note">${esc(b.note)}</div>` : '';
+    const t = b.title || '';
+    if (b.type === 'text') return secHead(b, `<b>${esc(t)}</b>`) + lineDivs(String(b.text || '').split('\n'));
+    const title = secHead(b, t ? `<b>${esc(t)}</b>` : '');
+    if (b.type === 'table') return title + `<div class="pf-in">${b.unit ? `<div class="pf-unit">${esc(b.unit)}</div>` : ''}${tableHtml(b)}${noteHtml}</div>`;
+    if (b.type === 'attach') return title + `<div class="pf-in">${attachHtml(b)}${noteHtml}</div>`;
+    return '';
+  };
+  return `<div class="doc pf"><div class="pf-frame">${head}<div class="pf-body">${(it.blocks || []).map(blockHtml).join('')}<div class="pf-in"><div class="pf-note">끝.</div></div></div></div></div>`;
 }
-// 품의마다 [손익] 창에서 고친 값: plMode('' 자동·on·off) · plAmt(금액) · plKey(구분) · plYm(귀속월) · plNoVat(부가세 없는 품의)
-// 손익은 부가세 뺀 공급가 기준: 품의 금액 × 10/11 (월결제와 같은 방식). 부가세 없는 품의(월세·면세)는 plNoVat, 직접 넣은 금액(plAmt)은 그대로
-const pmPlBase = p => Math.round(pmAmount(p) * (p.plNoVat ? 1 : 10 / 11));
-const pmPlAmt = p => toNum(p.plAmt) || pmPlBase(p);
-const pmPlYm = p => p.plYm || String(p.fundDate || p.date || '').slice(0, 7);
-const PL_PM_KEYS = ['임차료', '복리후생비', '기타(월경비)', '판매수수료(조직)'];
-function pmPlGuessKey(p) {
-  const txt = [p.title, ...[...pmBlocks(p).filter(b => b.type === 'table'), ...(p.xlTable ? [p.xlTable] : [])].flatMap(b => (b.rows || []).map(r => r[0]))].join(' ');
-  return p.tpl === 'orgpay' || /조직\s*수수료|판매\s*수수료/.test(txt) ? '판매수수료(조직)' : /임차|숙소|사무실|홍보관|월세|임대/.test(txt) ? '임차료' : /식대|간식|생수|복리|회식|식사/.test(txt) ? '복리후생비' : '기타(월경비)';
+
+/* ================= 화면 ================= */
+const PW_SUBS = [['info', '기본정보'], ['cover', '기안품의서'], ['detail', '세부내역'], ['j', '지출결의서'], ['list', '품의 목록']];
+const pwIn = (f, val, ph = '', attr = '') => `<input data-pw="${f}" data-fid="pw_${f}" value="${esc(val ?? '')}" placeholder="${esc(ph)}" ${attr}>`;
+const pwSel = (f, val, list) => `<select data-pw="${f}">${list.map(x => `<option ${x === val ? 'selected' : ''}>${x}</option>`).join('')}</select>`;
+/* 계·부가세·합계 줄: 글자 칸은 첫 값 칸 앞까지 가로로 합치고, 값 사이 빈 칸도 이어지면 하나로 합침 (화면·인쇄·엑셀 같게)
+   vals = 열마다 값('' = 빈 칸) · val(값) → 값 칸 html · blank(칸 수, 글자) → 합친 칸 html */
+function pwTotCells(lab, vals, n, val, blank) {
+  const filled = j => String(vals[j] ?? '').trim() !== '';
+  let k = 1; while (k < n && !filled(k)) k++;
+  let out = blank(Math.min(k, n), esc(lab));
+  for (let j = k; j < n;) {
+    if (filled(j)) { out += val(vals[j], j); j++; continue; }
+    let e = j; while (e < n && !filled(e)) e++;
+    out += blank(e - j, ''); j = e;
+  }
+  return out;
 }
-const pmPlKey = p => (PL_PM_KEYS.includes(p.plKey) ? p.plKey : pmPlGuessKey(p));
-function pmPlOn(p) {
-  if (pmPlAmt(p) <= 0 || p.plMode === 'off') return false;
-  return p.plMode === 'on' || pmPlAuto(p);
+function pwDetailHtml(d) {   // 기안품의서 탭의 2. 세부사항 (읽기만 — 세부내역 탭에서 고침)
+  const v = pwView(d);
+  if (!v.rows.length) return `<div class="pw-empty">세부내역 탭에 쓰면 여기에 자동으로 들어갑니다. <button class="lnk" data-act="pwSub" data-v="detail">세부내역 쓰러 가기 →</button></div>`;
+  const a = v.cols.findIndex(c => c.amt), first = v.cols.findIndex(c => c.sum != null);
+  const cell = (c, x) => c.num && pwIsNum(x) ? `<td class="n">${fmt(toNum(x))}</td>` : `<td>${esc(x)}</td>`;
+  const line = (lab, vals) => `<tr class="sum">${pwTotCells(lab, vals.map(x => x == null ? '' : x), v.cols.length, x => `<td class="n">${fmt(x)}</td>`, (cs, t) => `<td${cs > 1 ? ` colspan="${cs}"` : ''} class="c">${t}</td>`)}</tr>`;
+  let foot = '';
+  if (first >= 0) {
+    foot = line(d.vat === 'ex' ? '계' : '합계', v.cols.map(c => c.sum));
+    if (d.vat === 'ex') foot += line('부가세 (10%)', v.cols.map((c, i) => i === a ? pwVat(d) : null)) + line('합계', v.cols.map((c, i) => i === a ? pwTotal(d) : null));
+  }
+  return `<div class="pw-unit">${pwUnit(d)}</div><table class="pw-d"><thead><tr>${v.cols.map(c => `<th>${esc(c.name.replace('|', ' '))}</th>`).join('')}</tr></thead>
+    <tbody>${v.rows.map(r => `<tr>${v.cols.map((c, i) => cell(c, r[i])).join('')}</tr>`).join('')}${foot}</tbody></table>`;
 }
-function pmPlItems(sid, ym) {
-  return pmAll(sid).filter(p => pmPlYm(p) === ym && pmPlOn(p)).map(p => [pmPlKey(p), `품의 ${p.no}번 ${p.title || ''}`, pmPlAmt(p)]);
+function pwCoverHtml(d) {
+  const s = pmSite(), ap = pmApprovers();
+  const att = d.att, rowsN = Math.ceil(att.length / 3);
+  const attCell = n => { const x = att[n]; if (!x) return '<td></td><td></td>'; const base = PW_ATT.includes(x.name);
+    const del = String(x.name || '').trim() ? `<button class="pw-x" data-act="pwAttDel" data-n="${n}" title="이 서류 삭제">✕</button>` : '';
+    return `<td class="${base ? '' : 'in'}"><span class="pw-att">${base ? `<span>${esc(x.name)}</span>` : `<input data-pwan="${n}" data-fid="pwan${n}" value="${esc(x.name)}" placeholder="(서류 추가)">`}${del}</span></td><td class="c in"><select data-pwav="${n}">${['', 'O', 'X', '후첨'].map(m => `<option ${m === x.v ? 'selected' : ''}>${m}</option>`).join('')}</select></td>`; };
+  const ta = (f, ph, minRows = 3) => `<textarea data-pw="${f}" data-fid="pw_${f}" rows="${Math.max(minRows, String(d[f] || '').split('\n').length + 1)}" placeholder="${esc(ph)}">${esc(d[f] || '')}</textarea>`;
+  return `<div class="pw-page">
+    <div class="pw-head"><img src="lib/yusung_logo.jpg" alt=""><div class="pw-title">기 안 품 의 서</div>
+      ${ap.length ? `<table class="pw-ap"><tr><th rowspan="2" class="pw-gy">결<br>재</th>${ap.map(a => `<th>${esc(a.title)}</th>`).join('')}</tr><tr>${ap.map(a => `<td><span class="muted small">${esc(a.name)}</span></td>`).join('')}</tr></table>`
+        : '<button class="lnk small" data-act="pwSub" data-v="info">결재라인 넣기 →</button>'}</div>
+    <table class="pw-t"><colgroup><col style="width:14%"><col style="width:36%"><col style="width:14%"><col style="width:36%"></colgroup>
+      <tr><th>기안번호</th><td class="auto"><b id="pwNo">${esc(pwDocNo(d))}</b> <label class="pw-nol in">번호 <input data-pw="no" data-fid="pw_no" value="${esc(d.no)}" class="c"></label></td><th>최초 기안번호</th><td class="in">${pwIn('firstNo', d.firstNo, '연속 품의일 때만')}</td></tr>
+      <tr><th>프로젝트명</th><td class="auto">${esc(s.fullName || s.name || '') || '<button class="lnk" data-act="pwSub" data-v="info">기본정보에 입력 →</button>'}</td><th>실무책임자</th><td class="auto">${esc(s.manager || '')} <span class="pw-sg">${signData() ? '(서명 그림)' : '(서명)'}</span></td></tr>
+      <tr><th>기안일자</th><td class="in"><input type="date" data-pw="date" value="${esc(d.date || '')}"></td><th>시행기간</th><td class="in">${pwIn('period', d.period, '예) 2026.12.01.~PJT 종료 시', 'data-rng="text" autocomplete="off"')}</td></tr>
+      <tr><th>제목</th><td colspan="3" class="in">${pwIn('title', d.title, '예) 견본주택 생수 업체 섭외의 건')}</td></tr>
+      <tr><th>업체명</th><td colspan="3" class="in">${pwIn('vendor', d.vendor, '확정 업체 (여러 곳이면 쉼표로)')}</td></tr>
+      <tr><th>결제방법</th><td class="in">${pwSel('pay', d.pay, ['계좌이체', '법인카드', '전도금', '현금', '기타'])}</td><th>결제일</th><td class="in">${pwIn('payDate', d.payDate, '예) 매월 25일 · 비우면 자금집행일')}</td></tr>
+      <tr><th>청구여부</th><td class="in">${pwSel('claim', d.claim, ['가능', '불가'])}</td><th>예산심의한도</th><td class="in">${pwIn('budget', d.budget, '예) 예산 심의 전')}</td></tr>
+    </table>
+    <div class="pw-sec"><h3>1. 내용</h3><div class="pw-body"><div class="in pw-lead"><input data-pw="lead" data-fid="pw_lead" id="pwLead" value="${esc(pwLead(d))}" placeholder="예) ○○ 현장 ○○에 관하여 아래와 같이 품의합니다."></div><div class="in">${ta('body', '가. 목적 :\n나. 업체명 :\n다. 이용 기간 :\n(줄을 바꿔 가며 입력)', 4)}</div></div></div>
+    <div class="pw-sec"><h3>2. 세부사항</h3><div class="pw-in auto">${pwDetailHtml(d)}</div>
+      <div class="pw-in in pw-noteln">${pwIn('note', d.note, '표 아래 메모 (예: ※ 업체 선정 사유 : 최저가) — 없으면 비워 두기')}</div></div>
+    <div class="pw-sec"><h3>3. 첨부서류</h3><div class="pw-in"><table class="pw-a"><colgroup>${'<col style="width:24%"><col style="width:9.3%">'.repeat(3)}</colgroup>
+      <tr>${'<th>구분</th><th>확인</th>'.repeat(3)}</tr>
+      ${Array.from({ length: rowsN }, (_, r) => `<tr>${[0, 1, 2].map(k => attCell(r * 3 + k)).join('')}</tr>`).join('')}</table>
+      ${pwLate(d) ? `<div class="in pw-noteln">※ 후첨 사유 : ${pwIn('lateWhy', d.lateWhy, '후첨 사유를 적어 주세요')}</div>` : ''}</div></div>
+    <div class="pw-sec"><h3>4. 신규업체 등록사항<span class="pw-tip">기존 업체면 비워 두세요 (비우면 인쇄에서 빠짐)</span></h3><div class="pw-in"><table class="pw-a"><tr><th>업체명</th><th>사업자번호</th><th>대표자명</th></tr>
+      <tr>${['name', 'no', 'ceo'].map(k => `<td class="in">${pwIn(`biz.${k}`, d.biz[k])}</td>`).join('')}</tr></table></div></div>
+  </div>`;
 }
-const pmPlVisible = () => isAdmin() || !(secOn() && secOpt().pl);   // 손익을 잠가 둔 경리 모드에서는 안 보임
-function pmPlDialog(p) {
-  const on = pmPlOn(p);
-  const r = modal(`현장 손익 반영 — ${p.no}번 ${p.title || ''}`, `
-    <div class="form-grid">
-      <label>반영<select id="plMode">${[['', `자동 (지금 ${pmPlAuto(p) ? '반영' : '안 함'})`], ['on', '반영'], ['off', '빼기']].map(([v, l]) => `<option value="${v}" ${(p.plMode || '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label>구분<select id="plKey">${PL_PM_KEYS.map(k => `<option ${k === pmPlKey(p) ? 'selected' : ''}>${k}</option>`).join('')}</select></label>
-      <label>부가세<select id="plVat"><option value="">품의 금액에 포함 → 빼고 반영 (÷1.1)</option><option value="none" ${p.plNoVat ? 'selected' : ''}>없음 (월세·면세 등) → 그대로</option></select></label>
-      <label>손익 금액 (공급가)<input id="plAmt" class="num" value="${fmt0(pmPlAmt(p))}" placeholder="${fmt0(pmPlBase(p))}"></label>
-      <label>귀속월<input id="plYm" type="month" value="${esc(pmPlYm(p))}"></label></div>
-    <p class="muted small">지금: <b>${on ? `${ymLabel(pmPlYm(p) || state.ym)} ${pmPlKey(p)} ${fmt(pmPlAmt(p))}원 반영` : '손익에 안 들어감'}</b><br>
-      자동 = 지출결의서를 같이 올린 품의만 (월결제·인건비로 나가는 품의는 그쪽에서 반영) ${p.kind === 'excel' ? `(이 엑셀: 지출결의서 ${p.hasExp ? '있음' : p.hasExp === false ? '없음' : '아직 확인 안 함'})` : `(작성 창의 "지출결의서 같이 올림" ${p.noExpense ? '꺼짐' : '켜짐'})`}
-      손익은 <b>부가세 뺀 공급가</b>로 들어갑니다: 품의 금액 ${fmt0(pmAmount(p)) || 0}원 ÷ 1.1. 금액을 비우면 이 값, 직접 적으면 적은 그대로. 귀속월을 비우면 자금집행일(없으면 기안일자) 달.</p>`, [
-    { label: '취소' },
-    { label: '저장', cls: 'primary', onClick: root => {
-      const f = pmFind(p.id); if (!f) return;
-      const x = f.x, amt = toNum($('#plAmt', root).value), key = $('#plKey', root).value, ym = $('#plYm', root).value;
-      x.plMode = $('#plMode', root).value || undefined; if (!x.plMode) delete x.plMode;
-      if ($('#plVat', root).value === 'none') x.plNoVat = true; else delete x.plNoVat;
-      if (amt && amt !== pmPlBase(x)) x.plAmt = amt; else delete x.plAmt;
-      if (key !== pmPlGuessKey(x)) x.plKey = key; else delete x.plKey;
-      if (ym && ym !== String(x.fundDate || x.date || '').slice(0, 7)) x.plYm = ym; else delete x.plYm;
-      delete x.plSkip;   // 예전 작성 창 체크는 [손익] 창으로 대신
-      save(); render(); toast(pmPlOn(x) ? `손익 ${ymLabel(pmPlYm(x))} ${pmPlKey(x)}에 ${fmt(pmPlAmt(x))}원을 반영했습니다.` : '손익에서 뺐습니다.');
-    } }], 'm');
-  // 부가세를 바꾸면 금액 칸도 다시 계산 (직접 고친 금액이 아니면)
-  $('#plVat', r).onchange = ev => { if (!p.plAmt) $('#plAmt', r).value = fmt0(Math.round(pmAmount(p) * (ev.target.value === 'none' ? 1 : 10 / 11))); };
-  return r;
+function pwGridHtml(d) {
+  const { rows, auto } = pwCalc(d), nc = pwNumCols(d, rows), s = pwSums(d), a = pwAmtCol(d), R = pwRect(d);   // R = 선택 범위 (14b)
+  const inR = (r, c) => R && r >= R.r0 && r <= R.r1 && c >= R.c0 && c <= R.c1, rowSel = r => R && r >= R.r0 && r <= R.r1, colSel = c => R && c >= R.c0 && c <= R.c1;
+  const colL = n => { let t = ''; n++; while (n) { const m = (n - 1) % 26; t = String.fromCharCode(65 + m) + t; n = Math.floor((n - 1) / 26); } return t; };
+  const head = `<thead><tr><th class="pw-all" data-gall="1" title="표 전체 선택"></th>${d.cols.map((c, i) => `<th data-gcol="${i}" class="${colSel(i) ? 'sel' : ''}" title="누르면 이 열 선택 (끌면 여러 열)">${colL(i)}</th>`).join('')}</tr></thead>`;
+  const hdr = `<tr class="hdr"><td class="rn ${rowSel(-1) ? 'sel' : ''}" data-grow="-1">1</td>${d.cols.map((c, i) => `<td data-tr="-1" data-tc="${i}" class="${inR(-1, i) ? 'pw-s' : ''}"><input data-gh="${i}" data-fid="gh${i}" value="${esc(c)}"></td>`).join('')}</tr>`;
+  const body = d.rows.map((r, ri) => `<tr><td class="rn ${rowSel(ri) ? 'sel' : ''}" data-grow="${ri}" title="누르면 이 행 선택 (끌면 여러 행)">${ri + 2}</td>${d.cols.map((c, ci) => {
+    const au = auto[ri][ci], v = au ? fmt(toNum(rows[ri][ci])) : (nc[ci] && pwIsNum(r[ci]) ? fmt(toNum(r[ci])) : r[ci] ?? '');
+    return `<td data-tr="${ri}" data-tc="${ci}" class="${au ? 'auto' : ''}${inR(ri, ci) ? ' pw-s' : ''}"><input data-gr="${ri}" data-gc="${ci}" data-fid="g${ri}_${ci}" class="${nc[ci] ? 'n' : ''}" value="${esc(v)}" ${au ? 'readonly title="수량 × 단가 자동"' : ''}></td>`; }).join('')}</tr>`).join('');
+  const first = s.findIndex(x => x != null);
+  const foot = (lab, vals) => `<tr><td class="rn"></td>${d.cols.map((c, i) => i === Math.max(0, first - 1) && first > 0 ? `<td class="lab">${lab}</td>` : `<td class="n">${vals[i] == null ? '' : fmt(vals[i])}</td>`).join('')}</tr>`;
+  let F = '';
+  if (first >= 0) {
+    const ai = a >= 0 ? a : first;
+    F = foot('계', s);
+    if (d.vat === 'ex') F += foot('부가세 (10%)', d.cols.map((c, i) => i === ai ? pwVat(d) : null));
+    F += foot(d.vat === 'ex' ? '합계' : '지출 금액', d.cols.map((c, i) => i === ai ? pwTotal(d) : null));
+  }
+  return `<div class="gtool">
+      <button class="btn sm" data-act="pwGrid" data-v="undo" title="되돌리기 (Ctrl+Z)">↶</button><button class="btn sm" data-act="pwGrid" data-v="redo" title="다시 실행 (Ctrl+Y)">↷</button>
+      <span class="pw-gsep"></span>
+      <button class="btn sm" data-act="pwGrid" data-v="addRow">행 추가</button><button class="btn sm" data-act="pwGrid" data-v="insRow" title="선택한 행 위에 빈 행 (선택한 행 수만큼)">위에 행 넣기</button><button class="btn sm" data-act="pwGrid" data-v="delRow">선택 행 삭제</button>
+      <button class="btn sm" data-act="pwGrid" data-v="addCol">열 추가</button><button class="btn sm" data-act="pwGrid" data-v="insCol" title="선택한 열 왼쪽에 빈 열">왼쪽에 열 넣기</button><button class="btn sm" data-act="pwGrid" data-v="delCol">선택 열 삭제</button>
+      <button class="btn sm" data-act="pwGrid" data-v="cmp" title="견적 업체마다 단가·금액 열 두 개 (두 줄 머리글: 업체명|단가)">+ 비교견적 업체</button>
+      <label class="small" style="margin-left:10px">부가세 <select data-pw="vat"><option value="ex" ${d.vat === 'ex' ? 'selected' : ''}>별도 (10% 더함)</option><option value="in" ${d.vat === 'in' ? 'selected' : ''}>포함</option><option value="no" ${d.vat === 'no' ? 'selected' : ''}>면세·해당 없음</option></select></label>
+      <span class="grow"></span><span id="pwSelInfo" class="small muted">${pwSelInfo(d)}</span><button class="lnk small" data-act="pwGrid" data-v="clear">표 비우기</button></div>
+    <div class="pw-gwrap"><table class="pw-xg">${head}<tbody>${hdr}${body}</tbody><tfoot>${F}</tfoot></table></div>
+    <p class="pw-help"><b>엑셀처럼</b>: 끌어서 여러 칸 선택 (Shift+클릭·Shift+방향키도) · <b>Delete</b> = 선택한 칸 지우기 · <b>Ctrl+C / X / V</b> = 복사 · 잘라내기 · 붙여넣기 · <b>Ctrl+Z / Y</b> = 되돌리기 · <b>오른쪽 클릭</b> = 행·열 넣기·삭제 메뉴 · 행 번호·열 글자(A B C)를 누르면 줄 전체 선택.<br>
+      엑셀에서 복사한 칸을 붙여넣으면 그 자리부터 채워집니다 (모자란 행·열은 자동으로 늘어남) · 한 값을 여러 칸에 붙여넣으면 모두 그 값 · 1행은 열 이름 — 고쳐 써도 됩니다.<br>
+      <b>수량·단가</b>를 넣으면 <b>금액</b>은 자동(연파랑) · 숫자만 있는 열은 합계 · 품의서 "2. 세부사항"에는 <b>값이 들어간 열·행만</b> 나옵니다.<br>
+      비교견적: [+ 비교견적 업체]로 "업체명|단가 · 업체명|금액" 열을 넣고, 고른 업체는 열 이름을 "확정(업체명)|단가 · 확정(업체명)|금액"으로 · 업체 열(업체·대상)에 업체가 여러 곳이면 지출결의서는 업체별로 한 줄씩.</p>`;
 }
-const pmScansOf = (p, k) => (p.scans || []).filter(r => (String(r).startsWith(DIR.pmDone + '/')) === (k === 'done'));   // done = A. 결재완료 폴더, scan = 그 밖
-// 대장 표 (품의서 탭 = 전도금 청구 뺀 것 · 전도금 탭 = 전도금 청구(J번호)만 07 viewCash)
-// 결재본(A. 결재완료 폴더) · 스캔본(그 밖: B. 스캔본, [＋스캔]으로 올린 것) 따로 · 파일 위치/다음 회차/삭제는 ⋯ 메뉴
-function pmListTable(list, empty) {
-  const plOk = p => pmPlVisible() && (p.kind === 'general' || p.kind === 'excel');
-  const scanBtn = (p, k, label) => { const n = pmScansOf(p, k).length; return n ? `<button class="btn sm" data-act="pmScanView" data-id="${p.id}" data-k="${k}" title="${label} 보기">${label} ${n}</button>` : ''; };
-  const rows = list.map(p => `<tr>
-      <td class="num" title="${esc(p.docNo || '')}"><b>${esc(p.no)}</b></td><td style="white-space:nowrap">${esc(p.date)}</td>
-      <td><a href="#" data-act="pmEdit" data-id="${p.id}" title="${esc([p.docNo, p.firstNo ? `최초 ${p.firstNo}` : '', p.vendor ? `업체 ${p.vendor}` : '', p.file ? `📄 ${p.file.split('/').pop()}` : ''].filter(Boolean).join('\n'))}">${esc(p.title || '(제목 없음)')}</a>${p.kind !== 'general' ? ` <span class="badge">${PM_KIND[p.kind]}</span>` : ''}${pmFlags(p)}</td>
-      <td class="num">${fmt0(pmAmount(p))}</td>
-      <td><select data-ch="pmStatus" data-id="${p.id}" class="pm-st ${pmStCls(p.status)}">${[...PM_STATUS, ...(PM_STATUS.includes(p.status) ? [] : [p.status])].map(x => `<option ${x === p.status ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></td>
-      <td class="center" style="white-space:nowrap">${scanBtn(p, 'done', '결재본')}${scanBtn(p, 'scan', '스캔')}</td>
-      <td style="white-space:nowrap">${pmLinkBtn(p)}${plOk(p) && pmPlOn(p) ? `<button class="btn sm" data-act="pmPl" data-id="${p.id}" title="현장 손익 ${ymLabel(pmPlYm(p))} ${pmPlKey(p)} ${fmt(pmPlAmt(p))}원 반영 중 (공급가) — 눌러서 고치기">손익 ✓</button>` : ''}</td>
-      <td>${MENU('⋯', [
-        plOk(p) && !pmPlOn(p) ? MI('pmPl', '손익에 반영…', `data-id="${p.id}"`, '구분·금액(공급가)·귀속월 정하기') : '',
-        (p.kind === 'general' || p.kind === 'excel') && pmAssetRows(p).length ? MI('pmAsset', '자산 대장에 등록', `data-id="${p.id}"`, pmAssets(p).length ? `이미 ${pmAssets(p).length}건 등록` : '표의 품목·수량·단가 → 자산·집기') : '',
-        MI('pmScanAdd', '스캔본 올리기', `data-id="${p.id}"`, '서명 받은 PDF·사진 → 결재완료'),
-        MI('pmPrint', p.kind === 'excel' ? '📂 파일 위치·폴더 열기' : '인쇄', `data-id="${p.id}"`, p.kind === 'excel' && p.file ? p.file.split('/').pop() : ''),
-        p.kind === 'general' || p.kind === 'excel' ? MI('pmNext', '다음 회차', `data-id="${p.id}"`, '차수·월분 +1로 복사해 작성') : '',
-        MI('pmDel', '삭제', `data-id="${p.id}"`, '대장에서 삭제')])}</td></tr>`).join('');
-  return `<div class="tbl-wrap" style="overflow:visible"><table class="t pm-list"><thead><tr><th>번호</th><th style="white-space:nowrap">기안일자</th><th>제목</th><th>금액</th><th>상태</th><th title="결재본 = A. 결재완료 폴더 · 스캔 = B. 스캔본 폴더 (⋯ → 스캔본 올리기)">스캔본</th><th title="결재 후 직원·단가·월결제로 반영 · 현장 손익(부가세 뺀 공급가) — 손익에 안 들어간 품의는 ⋯ → 손익에 반영">반영</th><th></th></tr></thead>
-      <tbody>${rows || `<tr><td colspan="8" class="center muted" style="padding:30px">${empty}</td></tr>`}</tbody></table></div>`;
+function pwJHtml(d) {
+  return `<div class="pw-jbar"><label><input type="checkbox" data-pw="jOn" ${d.jOff ? '' : 'checked'}> 인쇄·엑셀에 같이 넣기</label>
+      <label><input type="checkbox" data-pw="jDetail" ${d.jDetail ? 'checked' : ''}> 적요를 세부내역 줄마다 쓰기 <span class="muted">(끄면 업체별로 한 줄 · 업체 열이 없으면 제목 한 줄)</span></label></div>
+    <div class="pm-preview pw-jprev">${pwJDoc(d)}</div><p class="pw-help">지출결의서는 기안품의서·세부내역에서 자동으로 만들어집니다 (여기서 고치는 칸 없음).</p>`;
+}
+function pwListHtml() {
+  const L = pwDocs().slice().sort((a, b) => toNum(b.no) - toNum(a.no));
+  return `<div class="tbl-wrap" style="max-width:980px"><table class="t"><thead><tr><th>기안번호</th><th>기안일자</th><th>제목</th><th>업체명</th><th>금액(원)</th><th></th></tr></thead><tbody>
+    ${L.map(d => `<tr class="${d.id === state.pwCur ? 'sel' : ''}"><td class="nowrap">${esc(pwDocNo(d))}</td><td class="nowrap">${esc(d.date || '')}</td><td><button class="lnk" data-act="pwOpen" data-id="${d.id}">${esc(d.title || '(제목 없음)')}</button></td><td>${esc(d.vendor || '')}</td><td class="num">${fmt0(pwTotal(d)) || '-'}</td>
+      <td class="nowrap"><button class="btn sm" data-act="pwOpen" data-id="${d.id}">열기</button> <button class="btn sm ghost danger" data-act="pwDel" data-id="${d.id}">삭제</button></td></tr>`).join('') || '<tr><td colspan="6" class="center muted" style="padding:20px">아직 없습니다.</td></tr>'}
+    </tbody></table></div>
+    <p class="pw-help">줄을 누르면 그 품의를 엽니다. 목록은 <b>이 PC의 이 브라우저에만</b> 저장됩니다 — 다른 PC로 옮길 때는 [⋯ 더보기 → 백업 저장] 파일, 또는 저장한 엑셀을 [엑셀 품의서 열기]로.</p>`;
+}
+/* 기본정보 탭: 폴더를 열었으면 그 현장 설정 값, 아니면 여기서 적음 (이 PC 브라우저에 기억) */
+function pmSiteForm() {
+  if (FS.ready && site()) {
+    const s = site();
+    return `<div class="panel" style="max-width:760px"><h3 style="margin-top:0">현장 정보 <span class="muted small">— ${esc(s.name)}현장 설정 값을 씁니다</span></h3>
+      <p>프로젝트명 <b>${esc(s.fullName || s.name)}</b> · 실무책임자 <b>${esc(s.manager || '-')}</b> · 기안번호 앞부분 <b>${esc(s.docPrefix || '-')}</b><br>결재 ${pmApprovers().map(a => esc(`${a.title} ${a.name}`.trim())).join(' → ') || '-'} · 서명 ${s.sign ? '등록됨' : '없음'}</p>
+      <button class="btn sm" data-act="goto" data-tab="settings">현장 설정에서 고치기</button></div>`;
+  }
+  const s = pmSolo(), ap = Array.from({ length: 6 }, (_, i) => (s.approvers || [])[i] || { title: '', name: '' });
+  const inp = (k, label, ph = '') => `<tr><th>${label}</th><td class="in"><input data-ch="pmSite" data-f="${k}" data-fid="ps_${k}" value="${esc(s[k] || '')}" placeholder="${esc(ph)}"></td></tr>`;
+  return `<div class="pw-info"><table>
+      ${inp('fullName', '프로젝트명', '예) ○○역 ○○○○ 신축공사')}${inp('name', '현장 약칭', '예) ○○')}${inp('manager', '실무책임자 (직급/이름)', '예) 과장/홍길동')}${inp('docPrefix', '기안번호 앞부분', '예) YS-○○현장')}${inp('start', '번호 시작값', '1')}
+      ${ap.map((a, i) => `<tr><th>결재 ${i + 1} <span class="muted">(직함 · 이름)</span></th><td class="in pw-2"><input data-ch="pmAppr" data-i="${i}" data-f="title" data-fid="pa${i}t" value="${esc(a.title || '')}" placeholder="${['본부장', '총괄', '최종', '', '', ''][i]}"><input data-ch="pmAppr" data-i="${i}" data-f="name" data-fid="pa${i}n" value="${esc(a.name || '')}" placeholder="이름 (비워도 됨)"></td></tr>`).join('')}
+      <tr><th>실무책임자 서명</th><td>${s.sign ? `<img src="${s.sign}" alt="서명" style="height:28px;vertical-align:middle"> <button class="btn sm" data-act="signSet">바꾸기</button> <button class="lnk" data-act="pmSignDel">지우기</button>` : '<button class="btn sm" data-act="signSet">서명 그림 올리기</button> <span class="muted small">흰 종이에 쓴 서명 사진 · 없으면 "(서명)"</span>'}</td></tr>
+    </table></div>
+    <p class="pw-help">현장마다 처음 한 번만 넣습니다. 기안번호 = 앞부분 + 기안월(YYMM) + "-" + 번호 (예: YS-○○현장2612-07). 빈 결재 칸은 빠집니다.</p>`;
 }
 function viewPumui() {
-  if (state.pmSynced !== db.cur && FS.ready) { state.pmSynced = db.cur; setTimeout(() => pmSyncFolder(true), 50); }
-  const s = site(), whole = pmAll(), all = whole.filter(p => p.kind !== 'cash').sort((a, b) => toNum(b.no) - toNum(a.no));   // 전도금 청구(J번호)는 전도금 탭에서
-  const f = state.pmFilter || '';
-  const q = (state.pmQ || '').trim();
-  const list = all.filter(p => (!f || (f === '스캔없음' ? p.status !== '결재완료' && !(p.scans || []).length : p.status === f)) && (!q || (p.title + p.vendor + p.docNo).includes(q)));
-  const cnt = k => all.filter(p => p.status === k).length;
-  // 이번 달 정기 자금청구서 (지난달 인건비 · 이번 달 월결제) — 전도금 정산은 전도금 탭에서만 안내
-  const T = todayStr().slice(0, 7), P = ymAdd(T, -1);
-  const due = [['pay', P, `${monthNo(P)}월분 인건비 청구`, 'pay'], ['monthly', T, `${monthNo(T)}월 월결제`, 'monthly']]
-    .filter(([k, ym]) => ym >= (site().startYm || '') && !whole.some(p => p.kind === k && p.linkYm === ym));   // 현장 시작월 전 달은 빼기
-  return `${pageHead('품의서 대장', `${esc(s.fullName || s.name)} · 다음 번호 ${pmNextNo()}`,
-    BTN('pmAdd', '+ 새 품의서', 'title="양식(채용·업체 섭외·사무집기·영업팀 단가·오픈기간 카드 …)을 골라 엑셀 또는 프로그램에서 작성"', 'primary') + BTN('pmSync', '엑셀·스캔본 다시 읽기', 'title="현장 폴더/A. 기안품의 (C. 작성완료·A. 결재완료·B. 스캔본)의 엑셀·스캔본을 읽어 대장에 반영"'))}
-      ${due.length ? `<div class="banner info small">이번 달 정기 청구: ${due.map(([, ym, l, tab]) => `<button class="chip" data-act="goto" data-tab="${tab}" data-ym="${ym}">${l} →</button>`).join(' ')}</div>` : ''}
-      <div class="row small" style="margin-bottom:8px"><select data-ch="pmFilter"><option value="">전체 (${all.length}건)</option>${[...PM_STATUS, '스캔없음'].map(x => `<option ${x === f ? 'selected' : ''} value="${x}">${x === '스캔없음' ? '스캔본 없는 미완료' : `${x} (${cnt(x)}건)`}</option>`).join('')}</select>
-        <input data-ch="pmQ" value="${esc(q)}" placeholder="제목·업체·번호 검색" class="inp" style="width:220px"></div>
-      ${pmListTable(list, '품의서가 없습니다. [+ 새 품의서]로 만드세요.')}
-      <p class="muted small">스캔본은 A. 기안품의/B. 스캔본에 넣고 [다시 읽기] → 자동 "결재완료" · 반복 품의는 [다음 회차]</p>`;
+  const noSite = !(pmSite().fullName || pmSite().name);
+  if (!state.pwSub) state.pwSub = noSite ? 'info' : 'cover';
+  const d = pwCur(), sub = state.pwSub;
+  const body = sub === 'info' ? pmSiteForm() : sub === 'detail' ? pwGridHtml(d) : sub === 'j' ? pwJHtml(d) : sub === 'list' ? pwListHtml() : pwCoverHtml(d);
+  return `<div class="pw">${FS.ready ? '' : '<p style="margin:0 0 8px"><button class="btn sm ghost" data-act="pmSoloExit">← 처음 화면</button></p>'}
+    ${pageHead('기안품의서 작성', '양식에 바로 쓰고, 표는 세부내역에 아무렇게나 — 인쇄·엑셀은 회사 양식 모양',
+      BTN('pwNew', '+ 새 품의', '', 'primary') + BTN('pwAi', '✨ AI로 작성', 'title="메모·견적서 사진을 넣으면 제목·본문·세부내역을 채움"') + BTN('pwCopy', '복사해서 새 품의', 'title="지금 품의를 복사해 새 번호로 (다음 회차: (9차)→(10차))"')
+      + BTN('pwPrint', '인쇄 · PDF') + BTN('pwXl', '엑셀로 저장')
+      + MORE([MI('pwOpenXl', '엑셀 품의서 열기', '', '이 프로그램에서 저장한 품의서 엑셀을 다시 열어 고치기'), MI('pwBak', '백업 저장', '', '품의 목록 전체를 파일 하나로'), MI('pwRes', '백업 불러오기', '', '백업 파일의 품의를 목록에 더함')]))}
+    ${noSite && sub !== 'info' ? '<div class="banner warn small">기본정보(프로젝트명·결재라인)를 먼저 넣으세요. <button class="btn sm" data-act="pwSub" data-v="info">기본정보 넣기</button></div>' : ''}
+    ${(d.aiWarn || []).length && sub === 'cover' ? `<div class="banner warn small"><b>AI가 확인해 달라는 것</b> <button class="lnk" data-act="pwAiWarnOff">닫기</button><ul style="margin:4px 0 0;padding-left:18px">${d.aiWarn.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : ''}
+    <div class="pw-tabs"><div class="subtabs" style="margin:0">${PW_SUBS.map(([k, l]) => `<button class="${k === sub ? 'active' : ''}" data-act="pwSub" data-v="${k}">${l}${k === 'list' ? ` (${pwDocs().length})` : ''}</button>`).join('')}</div>
+      ${sub === 'cover' || sub === 'detail' ? '<span class="pw-legend"><i class="in"></i>입력 칸 <i class="auto"></i>자동 칸</span>' : ''}
+      <span class="pw-curdoc muted small">${sub === 'info' || sub === 'list' ? '' : `지금 품의: <b>${esc(pwDocNo(d))}</b> ${esc(d.title || '(제목 없음)')}`}</span></div>
+    ${body}</div>`;
+}
+
+/* ---------- 입력 (화면 전체에 한 번 붙임: view 는 01 에서 만듦) ---------- */
+function pwSetField(d, f, v) { if (f.startsWith('biz.')) d.biz[f.slice(4)] = v; else d[f] = v; }
+view.addEventListener('input', ev => {
+  const t = ev.target; if (!t.closest || !t.closest('.pw')) return;
+  const d = pwCur();
+  if (t.dataset.pw && t.type !== 'checkbox' && t.tagName !== 'SELECT') {
+    const f = t.dataset.pw;
+    pwSetField(d, f, f === 'no' ? toNum(t.value) : t.value); pwSave();
+    if (f === 'no' || f === 'date') { const n = $('#pwNo'); if (n) n.textContent = pwDocNo(d); }
+    if (t.tagName === 'TEXTAREA') t.rows = Math.max(+t.rows, t.value.split('\n').length + 1);
+    return;
+  }
+  if (t.dataset.pwan !== undefined) { d.att[+t.dataset.pwan].name = t.value; pwSave(); return; }
+  if ((t.dataset.gh !== undefined || t.dataset.gr !== undefined) && !t._snap) { t._snap = true; pwSnap(d); }   // 14b 되돌리기: 칸마다 처음 고칠 때 한 번
+  if (t.dataset.gh !== undefined) { d.cols[+t.dataset.gh] = t.value; pwSave(); return; }
+  if (t.dataset.gr !== undefined) { d.rows[+t.dataset.gr][+t.dataset.gc] = pwIsNum(t.value) ? t.value.replace(/[,\s원₩]/g, '') : t.value; pwSave(); }
+});
+view.addEventListener('change', ev => {
+  const t = ev.target; if (!t.closest || !t.closest('.pw') || t.dataset.ch) return;
+  const d = pwCur();
+  if (t.dataset.pw === 'jOn') d.jOff = !t.checked;
+  else if (t.dataset.pw === 'jDetail') d.jDetail = t.checked;
+  else if (t.dataset.pw && (t.tagName === 'SELECT' || t.type === 'date')) pwSetField(d, t.dataset.pw, t.value);
+  else if (t.dataset.pwav !== undefined) d.att[+t.dataset.pwav].v = t.value;
+  else if (t.dataset.pwan !== undefined) pwAttNorm(d);   // 서류 이름을 다 쓰면 빈 칸을 하나 더
+  else if (t.dataset.gr === undefined && t.dataset.gh === undefined) return;   // 글칸은 input 에서 이미 반영 (다시 그리지 않음)
+  pwSave(); render();   // 쉼표·합계·자동 금액 다시 (render 가 커서 칸을 되살림)
+});
+// 세부내역 표의 키보드·마우스·복사·붙여넣기·되돌리기는 14b_pwgrid.js
+
+/* ---------- 버튼 (17 ACT 에 합침) ---------- */
+function pwAsk(d) { const w = pwWarns(d); return !w.length || confirm(`확인하세요 (경영지원 기준):\n- ${w.join('\n- ')}\n\n그래도 계속할까요?`); }
+const pmBump = t => String(t || '').replace(/\((\d+)차\)/, (m, n) => `(${+n + 1}차)`).replace(/\((\d+)월분\)/, (m, n) => `(${+n % 12 + 1}월분)`);
+async function pwSaveXl(d) {
+  const sheets = [['기안품의서', docPumui(pwConv(d))], ...(d.jOff ? [] : [['지출결의서', pwJDoc(d)]])];
+  const json = JSON.stringify({ v: 2, doc: d }), aoa = [['유성 현장 관리 프로그램 품의서 데이터 — 이 시트를 지우면 프로그램에서 다시 열 수 없습니다']];
+  for (let i = 0; i < json.length; i += 30000) aoa.push([json.slice(i, i + 30000)]);   // 엑셀 한 칸 32,767자 한도
+  await saveXl(sheets, `${safeName(`${pwDocNo(d)} ${d.title || '기안품의서'}`)}.xlsx`, [{ name: PM_XL_SHEET, aoa }]);
+}
+function pwAdd(doc, msg) {   // 목록에 넣고 연다 (같은 id 가 있으면 새 id)
+  if (pwDocs().some(x => x.id === doc.id)) doc.id = uid();
+  pwDocs().push(doc); state.pwCur = doc.id; state.pwSub = 'cover'; pwSave(); render(); window.scrollTo(0, 0); if (msg) toast(msg);
+}
+const PW_ACT = {
+  pwSub: el => { state.pwSub = el.dataset.v; render(); },
+  pwNew: () => { const d = pwNewDoc(); pwAdd(d, `새 품의 ${pwDocNo(d)}`); },
+  pwCopy: () => {
+    const s = pwCur(), c = JSON.parse(JSON.stringify(s));
+    Object.assign(c, { id: uid(), no: pwNextNo(), date: todayStr(), title: pmBump(s.title), firstNo: s.firstNo || pwDocNo(s), lateWhy: '' }); delete c.aiWarn;
+    c.att.forEach(a => { if (a.v === '후첨') a.v = ''; });
+    pwAdd(c, `복사했습니다. 새 번호 ${pwDocNo(c)} — 금액·기간을 이번 회차로 고치세요.`);
+  },
+  pwOpen: el => { state.pwCur = el.dataset.id; state.pwSub = 'cover'; render(); window.scrollTo(0, 0); },
+  pwDel: el => {
+    const L = pwDocs(), i = L.findIndex(x => x.id === el.dataset.id); if (i < 0) return;
+    if (!confirm(`"${pwDocNo(L[i])} ${L[i].title || '(제목 없음)'}" 품의를 목록에서 삭제할까요?\n(저장해 둔 엑셀 파일은 그대로 남습니다)`)) return;
+    L.splice(i, 1); if (state.pwCur === el.dataset.id) state.pwCur = ''; pwSave(); render(); toast('삭제했습니다.');
+  },
+  pwAttDel: el => {   // 첨부서류 한 칸 삭제 (기본 서류도)
+    const d = pwCur(), n = +el.dataset.n, x = d.att[n]; if (!x) return;
+    d.att.splice(n, 1); pwAttNorm(d); pwSave(); render(); toast(`첨부서류 "${x.name}"을 삭제했습니다.`);
+  },
+  pwGrid: el => {
+    const d = pwCur(), k = el.dataset.v, R = pwRect(d), blank = () => d.cols.map(() => '');
+    if (k === 'undo' || k === 'redo') { pwUndo(k === 'redo'); return; }
+    if (['insRow', 'delRow', 'insCol', 'delCol'].includes(k) && !R) { toast('표에서 칸(또는 행 번호·열 글자)을 먼저 누르세요.'); return; }
+    if (k !== 'clear') pwSnap(d);
+    if (k === 'addRow') for (let i = 0; i < 5; i++) d.rows.push(blank());
+    if (k === 'insRow') pwRowsIns(d, Math.max(0, R.r0), R.r1 - Math.max(0, R.r0) + 1);
+    if (k === 'delRow') pwRowsDel(d, Math.max(0, R.r0), R.r1);
+    if (k === 'addCol') { d.cols.push(`열${d.cols.length + 1}`); d.rows.forEach(r => r.push('')); }
+    if (k === 'insCol') pwColsIns(d, R.c0, R.c1 - R.c0 + 1);
+    if (k === 'delCol') pwColsDel(d, R.c0, R.c1);
+    if (k === 'cmp') {   // 비고 열 앞에 "업체N|단가 · 업체N|금액"
+      let n = 1; const gs = pmCmpVendors(d); while (gs.includes(`업체${n}`)) n++;
+      let at = d.cols.findIndex(c => /^확정/.test(String(c)) && String(c).includes('|')); if (at < 0) at = d.cols.findIndex(c => /^비고/.test(pwNorm(c))); if (at < 0) at = d.cols.length;
+      d.cols.splice(at, 0, `업체${n}|단가`, `업체${n}|금액`); d.rows.forEach(r => r.splice(at, 0, '', ''));
+      toast(`"업체${n}" 열을 넣었습니다. 1행 열 이름의 "업체${n}"을 업체명으로 고치세요.`);
+    }
+    if (k === 'clear') { if (!confirm('세부내역 표를 처음 모양(빈 표)으로 되돌릴까요? (Ctrl+Z 로 되돌릴 수 있음)')) return; pwSnap(d); d.cols = PW_COLS.slice(); d.rows = pwBlankRows(10, PW_COLS.length); state.pwSel = null; }
+    pwSave(); render();
+  },
+  pwPrint: async () => { const d = pwCur(); if (!pwAsk(d)) return; await printDocs([pwPrintHtml(d)]); },
+  pwXl: async () => { const d = pwCur(); if (!pwAsk(d)) return; await pwSaveXl(d); },
+  pwOpenXl: async () => {
+    const [file] = await pickFile('.xlsx', false); if (!file) return;
+    let j = null;
+    try {
+      const wb = XLSX.read(await file.arrayBuffer(), { type: 'array' }), ws = wb.Sheets[PM_XL_SHEET];
+      if (!ws) { toast('이 프로그램에서 저장한 품의서 엑셀이 아닙니다 (숨은 시트 _품의데이터가 없음).'); return; }
+      j = JSON.parse(XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' }).slice(1).map(r => String(r[0] ?? '')).join(''));
+    } catch (e) { toast('엑셀을 읽지 못했습니다: ' + e.message); return; }
+    if (!j || !j.doc) { toast('품의서 내용을 찾지 못했습니다.'); return; }
+    pwAdd(Object.assign(pwNewDoc(), j.doc), `${pwDocNo(j.doc)} 품의를 열었습니다.`);
+  },
+  pwBak: () => download(`품의작성기_백업_${todayStr().replace(/-/g, '').slice(2)}.json`, JSON.stringify({ docs: pwDocs() }, null, 1)),
+  pwRes: async () => {
+    const [f] = await pickFile('.json', false); if (!f) return;
+    let j; try { j = JSON.parse(await f.text()); if (!Array.isArray(j.docs)) throw new Error('품의 목록이 없습니다'); } catch (e) { toast('백업 파일을 읽지 못했습니다: ' + e.message); return; }
+    const have = new Set(pwDocs().map(d => d.id)), add = j.docs.filter(d => d && d.id && !have.has(d.id));
+    if (!add.length) { toast('새로 더할 품의가 없습니다 (이미 목록에 있음).'); return; }
+    pwDocs().push(...add.map(d => Object.assign(pwNewDoc(), d))); pwSave(); state.pwSub = 'list'; render(); toast(`품의 ${add.length}건을 목록에 더했습니다.`);
+  },
+  pwAi: () => {
+    const d = pwCur(), has = String(d.title || d.body || '').trim() || pwView(d).rows.length;
+    pwAiDialog(d, has);
+  },
+  pwAiWarnOff: () => { delete pwCur().aiWarn; pwSave(); render(); },
+  pmSolo: () => { state.pmSolo = true; state.pwSub = ''; render(); window.scrollTo(0, 0); },   // 첫 화면 [📝 품의서 작성 (폴더 없이)]
+  pmSoloExit: () => { state.pmSolo = false; render(); },
+  pmSignDel: () => { if (!confirm('서명 그림을 지울까요?')) return; pmSoloSet({ sign: '' }); render(); },
+};
+
+/* ================= AI 품의서 초안 (03 aiAsk) =================
+ * 메모 + 견적서·계약서(사진·PDF) → 제목·본문·세부내역 표·첨부서류 · 금액·날짜·업체는 메모/서류에 있는 것만 (지어내지 않음) · 서류 파일은 보관하지 않음 */
+const PM_AI_SCHEMA = {
+  type: 'object', additionalProperties: false, required: ['title', 'vendor', 'period', 'payMethod', 'payDate', 'body', 'table', 'attachments', 'warnings'],
+  properties: {
+    title: { type: 'string', description: '품의 제목. "~의 건"으로 끝남' },
+    vendor: { type: 'string', description: '업체명 (확정 업체 하나, 모르면 빈 문자열)' },
+    period: { type: 'string', description: '시행기간 예) 2026.12.01.~PJT 종료 시, 모르면 빈 문자열' },
+    payMethod: { type: 'string', enum: ['', '계좌이체', '법인카드', '전도금', '현금', '기타'] },
+    payDate: { type: 'string', description: '결제일 예) 매월 25일, 모르면 빈 문자열' },
+    body: { type: 'string', description: '본문. 첫 줄 "{현장명} 현장 {내용}에 관하여 아래와 같이 품의합니다." 다음 줄부터 "가. …". 줄마다 \\n 으로 구분' },
+    table: {
+      type: 'object', additionalProperties: false, required: ['cols', 'rows', 'vat', 'note'],
+      properties: {
+        cols: { type: 'array', items: { type: 'string' }, description: '열 이름. 서로 다른 업체 견적서가 2곳 이상이면 비교견적: "업체A|단가","업체A|금액",…,"확정(업체A)|단가","확정(업체A)|금액"' },
+        rows: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
+        vat: { type: 'string', enum: ['ex', 'in', 'no'], description: '금액이 부가세 별도면 ex, 포함이면 in, 면세·해당 없음이면 no (모르면 in)' },
+        note: { type: 'string', description: '표 아래 메모 (※ 업체 선정 사유 등), 없으면 빈 문자열' },
+      },
+    },
+    attachments: { type: 'array', items: { type: 'string' }, description: '넣은 파일 순서대로 각 파일의 서류 이름 예) 견적서(○○상사)' },
+    warnings: { type: 'array', items: { type: 'string' }, description: '작성자가 확인하거나 보완할 것' },
+  },
+};
+/* AI 작성 지침 (고정 · 요금 절약용): 회사 샘플 품의서에서 뽑은 문체·항목 순서·첨부서류. system 으로 보냄 (캐시됨) */
+const PM_AI_GUIDE = `당신은 분양대행사 (주)유성 현장의 경리 담당자로, 회사 "기안품의서" 초안을 씁니다. 결과는 JSON 형식으로만.
+
+[문체]
+- 본문 첫 줄: "{현장명} 현장 {내용}에 관하여(관해/관련하여) 아래와 같이 품의합니다."
+- 다음 줄부터 "가. 항목 : 값", "나. …", "다. …" (보통 2~5줄). 끝에 "※ …" 줄로 변동 가능성·참고 (예: "※ 현장 상황에 따라 일정 변동 가능성 있음.").
+- 공문체, 짧게: ~함 / ~예정 / ~조건임 / ~가능성 있음. 꾸밈말·인사말 없음.
+- 날짜는 2025.12.22.(월) 형식, 기간은 2025.10.27.~2026.04.26.(6개월) 또는 "~ PJT 종료 시". 금액은 1250000 처럼 숫자만.
+- 제목은 "~의 건" (예: 현장 초기 세팅의 건, 미화 용품 및 소모품 구입의 건, 주유업체 선정 및 영업팀 유류비 지원의 건). 회차가 있으면 끝에 (2차).
+- 업체가 여럿이면 업체명 칸에 쉼표로 (예: 동해유통, 리레코, 코파스).
+- 결제방법은 계좌이체 또는 법인카드. 결제일은 "매월 25일"(월 결제), "자금집행일"(일시 지급), "매월 10일"(인건비), 또는 날짜.
+
+[종류별 본문 항목 — 샘플 그대로의 순서]
+- 업체 섭외·구입·렌탈: 가. 목적(구입 사유) / 나. 업체명 / 다. 이용(렌탈) 기간 / 라. 입고·설치일자. 업체 선정 사유 필수(최저가·위치·대응 용이 등) → 표 아래 메모. 첨부: 견적서, (신규 업체) 사업자등록증·통장사본, 비교견적서.
+- 임차(숙소·사무실·홍보관): 가. 사용인원(용도) / 나. 소재지(호실, 총 n개 호실) / 다. 계약일자 / 라. 임차기간. ※ 줄: 계약 조건(중도퇴실·연장), 관리비 포함 여부 등. 표: 호실별 보증금·임차료 + 중개수수료. 첨부: 임대차계약서, 등기사항전부증명서, 건축물대장, 임대인 사업자등록증·통장사본, 중개수수료 세금계산서.
+- 채용·영업팀 단가: 가. 채용인원(총 n명) : 이름 / 나. 근무지 / 다. 근무기간 : 0000.00.00.(예정)~당 PJT 종료 시. ※ 석식 : 야근 시에 한해 제공함. 첨부: 이력서(사람), 견적서(업체).
+- 오픈기간 법인카드: 가. 사용기간 : 0000.00.00.~0000.00.00.(00/00 오픈) / 나. 간식(상담사, TM, 도우미, 탕비실 간식 포함) 및 필요비품 구입. 결제방법 법인카드, 결제일 "-". 첨부: 영수증.
+- 시행 후에 올리는 품의면 본문 끝에 "※ 후품의사유 : …". 시행사 부담 비용이면 "당사 선집행 후 청구 예정" 문장.
+
+[세부내역 표]
+- 열은 이 중에서 내용에 맞는 것만: 구분 | 업체·대상 | 품명·내용 | 규격 | 기간 | 수량 | 단위 | 단가 | 금액 | 보증금·일시금 | 비고. 업체가 여러 곳이면 "업체·대상" 열에 줄마다 업체.
+- 수량·단가가 있으면 금액은 수량×단가 (프로그램이 다시 계산). 계·부가세·합계 줄은 넣지 않음(프로그램이 붙임). 각 줄의 칸 수 = 열 수. 숫자 칸은 숫자만 (쉼표·원 없이).
+- 견적서가 2곳 이상이면 비교견적: 구분 | 규격 | 수량 | 단위 | 업체A|단가 | 업체A|금액 | 업체B|단가 | 업체B|금액 | … | 확정(확정업체)|단가 | 확정(확정업체)|금액 | 비고. 확정 = 메모에서 정한 곳, 없으면 합계 최저가. 표 아래 메모 "※ 업체 선정 사유 : …", vendor = 확정 업체.
+- vat: 견적 금액이 부가세 별도면 ex, 포함이면 in, 면세면 no.
+
+[반드시]
+- 서로 다른 업체의 견적서가 2개 이상이면 세부내역 표는 꼭 비교견적 모양. 견적서마다 품목이 조금 달라도 같은 품목끼리 한 줄에 맞추고 없는 칸은 "-".
+- 비교견적의 앞쪽 업체 열에는 확정 업체를 포함한 모든 견적 업체가 들어가고, 맨 끝 "확정(업체)" 열에 확정 업체 값이 한 번 더 들어감.
+- 업체명은 견적서 안에 적힌 상호(공급자·회사명·도장·사업자등록증 이름)로. 파일 이름(예: abc20261019.pdf, scan_001)은 업체명이 아님 — 상호를 못 찾으면 "업체A"·"업체B"로 쓰고 warnings 에 적음.
+- 금액·수량·날짜·업체명·소재지·이름은 메모나 첨부 서류에 있는 것만. 없으면 ○○ 또는 빈칸 — 절대 지어내지 않음.
+- 메모에 없는 칸은 "지금 내용"이 있으면 살리고, 없으면 "".
+- attachments: 첨부한 파일 순서대로 각 서류 이름 (예: 견적서(○○상사), 임대차계약서). 파일이 없으면 [].
+- warnings: 경영지원팀이 지적할 것만 짧게 — 비교견적 3곳 미만, 업체 선정 사유 없음, 시행기간·결제일 없음, 신규 업체 사업자등록증·통장사본, 흐려서 확실하지 않은 금액(어느 칸), 메모와 서류 금액이 다름, 시행 후 품의(후품의 사유). 없으면 [].`;
+function pmAiPrompt(d, memo, files, has) {
+  const s = pmSite(), v = pwView(d);
+  const now = has ? Object.fromEntries(Object.entries({ 제목: d.title, 업체명: d.vendor, 시행기간: d.period, 결제방법: d.pay, 결제일: d.payDate, 본문: d.body, 표: v.rows.length ? { 열: v.cols.map(c => c.name), 줄: v.rows } : null }).filter(([, x]) => x && String(x).trim())) : null;
+  return `현장명: ${s.fullName || s.name || '○○'}
+${files.length ? `첨부 파일: ${files.map((f, i) => `${i + 1}. ${f.name}`).join(' / ')} (파일 이름은 업체명이 아님 — 업체명은 서류 안의 상호)\n` : ''}${files.length >= 2 ? `※ 서류가 ${files.length}개입니다. 서로 다른 업체의 견적서가 2개 이상이면 세부내역 표를 비교견적으로 쓰고, 표 아래 메모에 "※ 업체 선정 사유 : …".\n` : ''}
+[메모]
+${memo || '(메모 없음 — 첨부 서류만 보고 작성)'}
+${now && Object.keys(now).length ? `\n[지금 내용]\n${JSON.stringify(now)}\n` : ''}`;
+}
+const pmAiModel = files => files.length ? aiCfg.model : 'claude-haiku-5-5';   // 서류 없이 메모만이면 Haiku (요금 약 1/5)
+/* 비교견적 표: 확정 업체도 앞쪽 비교 업체 열에 있어야 함 — AI 가 확정 열에만 넣었으면 같은 값으로 앞에 넣음 */
+function pmCmpFixPick(tb) {
+  const gs = pmCmpVendors(tb), fixG = gs.find(g => /^확정/.test(g)); if (!fixG) return;
+  const name = ((fixG.match(/^확정\s*\((.+)\)\s*$/) || [])[1] || '').trim(), key = s => String(s).replace(/\s|\(주\)|㈜|주식회사/g, '');
+  if (!name || /^업체명$/.test(name) || gs.some(g => g !== fixG && key(g) === key(name))) return;
+  const fj = tb.cols.map((c, j) => [String(c), j]).filter(([c]) => c.startsWith(fixG + '|')).map(([, j]) => j);
+  const at = tb.cols.findIndex(c => String(c).includes('|'));
+  tb.cols.splice(at, 0, ...fj.map(j => `${name}|${String(tb.cols[j]).split('|')[1]}`));
+  tb.rows.forEach(r => { const vals = fj.map(j => r[j] ?? ''); r.splice(at, 0, ...vals); });
+}
+function pwAiApply(d, out, files) {
+  const str = v => String(v ?? '').trim();
+  ['title', 'vendor', 'period', 'payDate'].forEach(k => { if (str(out[k])) d[k] = str(out[k]); });
+  if (str(out.payMethod)) d.pay = out.payMethod;
+  if (str(out.body)) {   // 첫 줄 "…아래와 같이 품의합니다." → 내용 첫 줄 칸(d.lead), 나머지 → 본문
+    const ls = String(out.body).replace(/\r/g, '').split('\n'), first = (ls[0] || '').trim();
+    if (/품의합니다\.?$/.test(first)) { d.lead = first; ls.shift(); }
+    d.body = ls.join('\n').trim();
+  }
+  const t = out.table || {}, cols = (t.cols || []).map(str);
+  if (cols.length) {
+    const tb = { cols, rows: (t.rows || []).map(r => cols.map((c, j) => str((r || [])[j]).replace(/^₩/, ''))).filter(r => r.some(Boolean)).filter(r => !/^(계|소계|합계|합\s*계|총계|부가세)$/.test(r[0])) };
+    pmCmpFixPick(tb);
+    tb.rows = tb.rows.map(r => r.map(v => pwIsNum(v) ? v.replace(/[,\s원]/g, '') : v));
+    while (tb.rows.length < 10) tb.rows.push(tb.cols.map(() => ''));
+    d.cols = tb.cols; d.rows = tb.rows;
+    if (['ex', 'in', 'no'].includes(t.vat)) d.vat = t.vat;
+    if (str(t.note)) d.note = str(t.note);
+  }
+  files.forEach((f, i) => {   // 넣은 서류 → 첨부서류 칸 (기본 서류 이름과 맞으면 그 칸에 O, 아니면 빈 칸에 이름)
+    const name = str((out.attachments || [])[i]) || f.name.replace(/\.[^.]+$/, ''), base = name.replace(/\(.*\)$/, '').trim();
+    let a = d.att.find(x => x.name && x.name.split('/').some(p => p && (base.startsWith(p) || p.startsWith(base))));
+    if (!a) { a = d.att.find(x => !x.name); if (a) a.name = name; else d.att.push(a = { name, v: '' }); }
+    a.v = 'O';
+  });
+  while (d.att.length % 3 || !d.att.some(x => !x.name)) d.att.push({ name: '', v: '' });
+}
+function pwAiDialog(d, has) {
+  if (!aiCfg.key) { toast('프로그램 설정의 "Claude API 키"를 먼저 넣으세요 (영수증 AI 인식과 같은 키).'); return; }
+  let files = [];
+  const root = modal('✨ AI 품의서 초안', `<div class="banner warn small" style="margin-bottom:10px">⚠ <b>AI는 초안 작성을 돕는 보조 기능입니다. 결재 올리기 전에 내용을 반드시 직접 확인하고 고쳐 주세요.</b><br>금액·날짜·업체명이 틀릴 수 있으니 견적서 등 원본 서류와 꼭 대조해 주세요.</div>
+      ${has ? '<p class="small" style="margin:0 0 8px"><b>지금 품의</b>의 제목·본문·세부내역이 초안으로 바뀝니다. 새 품의로 쓰려면 먼저 [+ 새 품의]를 누르세요.</p>' : ''}
+      <label class="small muted" for="pmAiMemo">무엇을, 왜, 얼마에, 언제부터 — 생각나는 대로 적으세요</label>
+      <textarea id="pmAiMemo" rows="6" style="width:100%;box-sizing:border-box;font:inherit;font-size:14px;line-height:1.5;padding:8px 10px;border:1px solid var(--line);border-radius:6px;margin-top:4px" placeholder="예) 숙소 2호실 추가 임차. 보증금 500만, 월세 60만, 부동산 수수료 30만. 12월 1일부터 PJT 종료까지&#10;예) 사무용 의자 10개 구입. 견적 3곳 받음, 제일 싼 곳으로">${esc(d.aiMemo || '')}</textarea>
+      <div class="row small" style="gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn sm" id="pmAiAdd">📎 견적서·계약서 넣기 (사진·PDF)</button><span id="pmAiFiles" class="muted">넣은 서류 없음</span></div>
+      <p class="small muted" style="margin:10px 0 0">넣은 서류는 읽기만 하고 첨부서류 칸에 이름을 적습니다 (파일은 보관하지 않음). 사진은 Ctrl+V 로 붙여넣어도 됩니다. 주민번호·계좌번호는 적지 마세요.<br>요금: 메모만 = 저렴한 모델, 서류를 넣으면 정확한 모델로 서류 한 장(PDF는 앞 3쪽까지)마다 영수증 인식 정도가 더 듭니다.</p>`, [
+    { label: '취소' },
+    { label: '초안 만들기', cls: 'primary', onClick: async r => {
+      const memo = r.querySelector('#pmAiMemo').value.trim();
+      if (!memo && !files.length) { toast('메모를 적거나 서류를 넣으세요.'); return true; }
+      const go = [...r.querySelectorAll('.actions button')].pop(); go.disabled = true; go.textContent = '만드는 중… (10~40초)';
+      try {
+        const parts = []; for (const f of files) parts.push(...await aiFileParts(f));
+        const out = await aiAsk([...parts, { type: 'text', text: pmAiPrompt(d, memo, files, has) }], PM_AI_SCHEMA, { maxTokens: 3000, effort: 'low', model: pmAiModel(files), system: PM_AI_GUIDE });
+        d.aiMemo = memo; pwAiApply(d, out, files);
+        const ws = (out.warnings || []).map(w => String(w).trim()).filter(Boolean);
+        const quotes = (out.attachments || []).filter(a => /견적/.test(a) && !/비교견적/.test(a)).length;
+        if (quotes >= 2 && !pmCmpVendors(d).length) ws.unshift(`견적서가 ${quotes}개인데 세부내역 표가 비교견적 모양(업체별 단가·금액 + 확정 업체)이 아닙니다 — 표를 고치거나 메모에 "비교견적으로" 적고 다시 [✨ AI로 작성]`);
+        const fbase = files.map(f => f.name.replace(/\.[^.]+$/, '').replace(/\s/g, '').toLowerCase()), fileLike = n => { const k = String(n || '').replace(/^확정\s*\(?|\)$/g, '').replace(/\s/g, ''); return k && (fbase.includes(k.toLowerCase()) || /^[A-Za-z_\-]*\d{6,}/.test(k) || /^(scan|img|image|kakaotalk|photo|document)[_\-\d]/i.test(k)); };
+        const bad = [...new Set([...pmCmpVendors(d), d.vendor].filter(fileLike))];
+        if (bad.length) ws.unshift(`업체명이 파일 이름처럼 보입니다 (${bad.join(', ')}) — 견적서의 상호로 고치세요`);
+        d.aiWarn = ws; pwSave(); state.pwSub = 'cover'; closeModal(); render();
+        toast('AI 초안을 넣었습니다. 결재 올리기 전에 내용을 직접 확인해 주세요.');
+      } catch (e) { toast('AI 초안을 만들지 못했습니다: ' + e.message); go.disabled = false; go.textContent = '초안 만들기'; }
+      return true;
+    } }], 'm');
+  const q = s => root.querySelector(s), showFiles = () => { q('#pmAiFiles').innerHTML = files.length ? files.map((f, i) => `<span class="badge" style="margin-right:4px">${esc(f.name)} <button class="lnk" data-rm="${i}">빼기</button></span>`).join('') : '넣은 서류 없음'; root.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => { files.splice(+b.dataset.rm, 1); showFiles(); }); };
+  q('#pmAiMemo').focus();
+  q('#pmAiAdd').onclick = async () => { const fs = await pickFile('image/*,.pdf', true); files.push(...fs); showFiles(); };
+  root.addEventListener('paste', ev => { const fs = [...(ev.clipboardData || {}).items || []].filter(x => x.kind === 'file').map(x => x.getAsFile()).filter(Boolean); if (fs.length) { ev.preventDefault(); ev.stopPropagation(); files.push(...fs); showFiles(); } });
 }

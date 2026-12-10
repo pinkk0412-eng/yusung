@@ -57,10 +57,9 @@ function viewCard() {
     ${pageHead(`${ymLabel(ym)} 법인카드 ${cardCalView() ? '사용내역' : '정산'}`, `사용기간 ${cardPeriod(ym)} ${(() => { const st = cardStartSet(db.cur); return st > 1 ? `<span class="subtabs" style="display:inline-flex;margin:0 0 0 8px;vertical-align:middle">
         <button class="${cardCalView() ? '' : 'active'}" data-act="cardCal" data-v="" title="정산·집계표 기준 (20일쯤 받는 엑셀)">${st}일~익월${st - 1}일 (정산)</button><button class="${cardCalView() ? 'active' : ''}" data-act="cardCal" data-v="1" title="월초에 받는 엑셀">1일~말일</button></span>` : ''; })()}`,
     BTN('importCard', '카드사 엑셀 불러오기', '', 'primary')
-    + MENU('인쇄', [MI('printCard', '집계표 인쇄', '', '카드별 월별 사용집계표 · 사용내역 명세'), MI('rcPrint', '증빙철 인쇄', 'data-src="card"', '사진 영수증 + 사진 없는 내역의 붙임 칸'), MI('prepayDoc', '선결제 지출결의서', '', '카드·기간 사용 합계 한 줄 (회사 양식)'), MI('photoPrint', '입고사진 정리 (인쇄·PDF)', '', '날짜별 소모품·비품 사진')])
-    + MENU('저장', [MI('exportCard', '엑셀로 저장', '', '집계표 · 카드별 지출내역'), MI('photoPpt', '입고사진 PPT 파일', '', '파워포인트 (슬라이드마다 1건)')])
-    + MORE([MI('ocrRc', '영수증 사진 올리기', 'data-src="card"', '여러 장을 한 번에 → 금액·날짜로 맞는 내역에 자동 연결 (줄을 누르고 Ctrl+V·끌어다 놓기도 됨)'), MI('addTx', '+ 직접 입력', 'data-src="card"', '엑셀에 없는 카드 사용 한 줄 추가'), MI('autoCat', '자동 분류', '', '빈 세목 채우기 (엑셀 불러올 때 자동으로 함)')]))}
-    ${dupBanner('card')}${limitBanner}${cardPmBanner(ym)}
+    + MENU('인쇄', [MI('printCard', '집계표 인쇄', '', '카드별 월별 사용집계표 · 사용내역 명세'), MI('rcPrint', '증빙철 인쇄', 'data-src="card"', '사진 영수증 + 사진 없는 내역의 붙임 칸')])
+    + BTN('exportCard', '엑셀로 저장', 'title="집계표 · 카드별 지출내역"')    + MORE([MI('ocrRc', '영수증 사진 올리기', 'data-src="card"', '여러 장을 한 번에 → 금액·날짜로 맞는 내역에 자동 연결 (줄을 누르고 Ctrl+V·끌어다 놓기도 됨)'), MI('addTx', '+ 직접 입력', 'data-src="card"', '엑셀에 없는 카드 사용 한 줄 추가'), MI('autoCat', '자동 분류', '', '빈 세목 채우기 (엑셀 불러올 때 자동으로 함)')]))}
+    ${dupBanner('card')}${limitBanner}
     <div class="sumbar">
       <div class="sb"><span>건수</span><b>${list.length}건</b></div>
       <div class="sb"><span>사용 합계</span><b>${fmt(sum(list, t => t.amount))}</b></div>
@@ -82,7 +81,7 @@ function viewCard() {
         <td class="center nowrap">${u200Done(t) ? '<span class="mw ok">작성됨</span>' : '<span class="mw warn">작성 필요</span>'}</td>
         <td class="nowrap"><button class="btn sm" data-act="u200Edit" data-id="${t.id}">${u200Done(t) ? '고치기' : '작성'}</button> <button class="btn sm primary" data-act="u200One" data-id="${t.id}">인쇄</button></td></tr>`).join('')}
     </tbody></table></div>`; })()}
-    ${filesPanel('card', '카드사 명세서 PDF·거래명세서 등', ['card', 'card200', 'prepay'])}
+    ${filesPanel('card', '카드사 명세서 PDF·거래명세서 등', ['card', 'card200'])}
     <h3>법인카드 월별 사용 집계표 <span class="muted small">사용한 과목만 표시 (인쇄하면 전체 과목)</span></h3>
     <div class="tbl-wrap"><table class="t"><thead><tr><th colspan="2">계정과목</th>${cardIds.map(c => `<th>카드 ${c}</th>`).join('')}<th>합계</th></tr></thead>
       <tbody>${aggRows}
@@ -91,45 +90,6 @@ function viewCard() {
     ${limits.length ? `<h3>카드 월 한도 <span class="muted small">사용기간 ${cardPeriod(ym)} · 한도는 설정 → 법인카드</span></h3>
     <div class="tbl-wrap" style="max-width:560px"><table class="t"><thead><tr><th>카드</th><th>한도</th><th>사용</th><th>남은 금액</th></tr></thead><tbody>
       ${limits.map(x => `<tr><td>${esc(x.id)}</td><td class="num">${fmt(x.lim)}</td><td class="num">${fmt(x.used)}</td><td class="num ${x.used > x.lim ? 'neg' : ''}" ${x.pct >= 0.9 && x.used <= x.lim ? 'style="color:var(--warn);font-weight:700"' : ''}>${x.used > x.lim ? `초과 ${fmt(x.used - x.lim)}` : fmt(x.lim - x.used)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
-}
-/* 법인카드 선결제 지출결의서 (회사 정산 파일 "선결제 - 지출결의서" 시트): 적요 "○○현장 법인카드(1858) 선결제" 한 줄 = 고른 카드·기간 사용 합계
- * 결재받은 스캔본은 B. 자금관련/C. 법인카드 선결제 스캔 (아래 파일 칸) */
-function prepayDialog() {
-  const ym = state.ym, st = cardStart(db.cur), ids = [...new Set([...siteCards().map(c => c.last4), ...txOf(ym, 'card').map(t => t.card).filter(Boolean)])];
-  if (!ids.length) { toast('등록된 카드가 없습니다. 설정 → 법인카드에서 카드를 넣으세요.'); return; }
-  const p0 = st > 1 ? `${ym}-${pad2(st)}` : `${ym}-01`, p1 = st > 1 ? `${ymAdd(ym, 1)}-${pad2(st - 1)}` : `${ym}-${pad2(daysIn(ym))}`;
-  const r = modal('법인카드 선결제 지출결의서', `<div class="form-grid">
-      <label>카드<select id="ppC">${ids.map(c => `<option>${esc(c)}</option>`).join('')}</select></label>
-      <label>사용 시작일<input id="ppF" type="date" data-rng="from" value="${p0}"></label><label>사용 종료일<input id="ppT" type="date" data-rng="to" value="${p1 > todayStr() ? todayStr() : p1}"></label>
-      <label>기안일자<input id="ppD" type="date" value="${todayStr()}"></label>
-      <label>선결제 금액 <span class="muted">(비우면 기간 사용 합계)</span><input id="ppA" class="num"></label></div>
-    <div id="ppInfo" class="banner info small" style="margin-top:8px"></div>
-    <p class="small muted">적요: "${esc(site().name)}현장 법인카드(카드) 선결제" · 결재받은 스캔본은 아래 파일 칸 "법인카드 선결제"에 올리세요.</p>`, [
-    { label: '취소' },
-    { label: '엑셀로 저장', onClick: root => { const x = read(root); if (!x.amount) { toast('금액이 없습니다.'); return true; } saveXl([['선결제 - 지출결의서', doc(x)]], fname(`법인카드(${x.card}) 선결제 지출결의서`)); } },
-    { label: '인쇄', cls: 'primary', onClick: root => { const x = read(root); if (!x.amount) { toast('금액이 없습니다.'); return true; } printDocs([doc(x)]); } }], 'm');
-  const used =(c, f, t) => sum(db.tx.filter(x => x.siteId === db.cur && x.src === 'card' && x.kind !== 'in' && x.card === c && x.date >= f && x.date <= t), x => x.amount);
-  const read = root => { const v = id => $('#' + id, root).value.trim(), card = v('ppC'), from = v('ppF'), to = v('ppT') || from, u = used(card, from, to); return { card, from, to, date: v('ppD') || todayStr(), used: u, amount: toNum(v('ppA')) || u }; };
-  const doc = x => docExpense({ date: x.date, items: [{ label: `${site().name}현장 법인카드(${x.card}) 선결제`, amount: x.amount, note: `${x.from.slice(5).replace('-', '/')}~${x.to.slice(5).replace('-', '/')}` }], note: '', minRows: 4 });
-  const info = () => { const x = read(r); $('#ppInfo', r).innerHTML = `카드 ${esc(x.card)} · ${x.from.replace(/-/g, '.')}~${x.to.replace(/-/g, '.')} 사용 <b>${fmt(x.used)}원</b>${x.amount !== x.used ? ` · 선결제 금액 <b>${fmt(x.amount)}원</b>` : ''}`; };
-  r.querySelectorAll('#ppC,#ppF,#ppT,#ppA').forEach(el => { el.oninput = info; el.onchange = info; });
-  info();
-}
-// 오픈기간 법인카드 사용 품의: 품의 기간 안의 카드 사용액 ↔ 승인 금액
-function cardPmBanner(ym) {
-  const st = cardStart(db.cur), p0 = st > 1 ? `${ym}-${pad2(st)}` : `${ym}-01`, p1 = st > 1 ? `${ymAdd(ym, 1)}-${pad2(st - 1)}` : `${ym}-${daysIn(ym)}`;
-  const items = pmAll().filter(p => p.tpl === 'opencard' && p.useFrom && (p.useTo || p.useFrom) >= p0 && p.useFrom <= p1);
-  return items.map(p => {
-    const to = p.useTo || p.useFrom, cards = p.useCards || [];
-    const used = sum(db.tx.filter(t => t.siteId === db.cur && t.src === 'card' && t.kind !== 'in' && t.date >= p.useFrom && t.date <= to && (!cards.length || cards.includes(t.card))), t => t.amount);
-    const ok = toNum(p.amount), left = ok - used;
-    return `<div class="banner ${ok && left < 0 ? 'warn' : 'info'} small">오픈기간 법인카드 품의 <a href="#" data-act="goto" data-tab="pumui">${esc(p.no)}번</a> (${p.useFrom.slice(5).replace('-', '/')}~${to.slice(5).replace('-', '/')}${cards.length ? ` · 카드 ${esc(cards.join(','))}` : ''} · ${esc(p.status)})
-        — 사용 <b>${fmt(used)}원</b>${ok ? ` / 승인 ${fmt(ok)}원 · ${left >= 0 ? `남은 금액 ${fmt(left)}원` : `<b>초과 ${fmt(-left)}원</b>`}` : ' (품의 금액을 넣으면 남은 금액이 표시됩니다)'} <button class="btn sm" data-act="pmEdit" data-id="${p.id}" title="품의서 작성 창 → 세부내역 [💳 카드 내역 불러오기]로 이 사용내역을 표에 채움">품의서 열기</button></div>`;
-  }).join('');
-}
-function cashIssueBanner(list) {   // 전도금: 사용내역·식대·입고사진 점검 요약
-  const c = issueCount(list), keys = ['memo', 'over', 'cater', 'photo'].filter(k => c[k]);
-  return keys.length ? `<div class="issuebar"><span class="ib-l">남은 일</span>${keys.map(k => `<span class="ib warn" style="cursor:default" ${ISSUE[k].title ? `title="${ISSUE[k].title}"` : ''}>${ISSUE[k].label} <b>${c[k]}</b></span>`).join('')}<span class="muted small">— 사용내역 칸 아래 표시를 확인하세요</span></div>` : '';   // 법인카드 탭의 "남은 일" 줄과 같은 모양
 }
 function cardAggregate(list, cardIds) {
   const agg = {};
@@ -286,40 +246,6 @@ function dedupeDialog() {
       });
       cdups.forEach(a => { const ids = new Set(a.slice(1).map(c => c.id)); db.cards = db.cards.filter(c => !ids.has(c.id)); });
       save(); render(); toast(`중복 ${removed}건을 삭제했습니다${sdups.length ? ` · 직원 ${sdups.length}명 합침` : ''}${cdups.length ? ` · 카드 ${cdups.length}장 합침` : ''}`);
-    }
-  }]);
-}
-/* 출근부 표(엑셀) → 출근부 반영 */
-function importAttGrid(grids) {
-  const g = grids.find(x => /출근/.test(x.sheet)) || grids[0];
-  let ym = g.ym || state.ym;
-  if (g.month && +ym.slice(5) !== g.month) ym = `${state.ym.slice(0, 4)}-${pad2(g.month)}`;
-  const staffAll = siteStaff(true);
-  const list = g.people.map(p => ({ ...p, staff: staffAll.find(s => s.name === p.name) }));
-  const body = `<p>${esc(g.file)} › <b>${esc(g.sheet)}</b> · ${list.length}명</p>
-      <label class="small">넣을 달 <input type="month" id="agYm" value="${ym}"></label>
-      <div class="tbl-wrap" style="max-height:340px;margin-top:8px"><table class="t"><thead><tr><th>성명</th><th>구분</th><th>직책</th><th>출근(1)</th><th>기타 표시</th><th>직원 목록</th></tr></thead><tbody>
-      ${list.map((p, i) => { const vals = Object.values(p.days); const etc = [...new Set(vals.filter(v => v !== '1'))];
-      return `<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.team)}</td><td>${esc(p.title)}</td><td class="num">${vals.filter(v => v === '1').length}</td><td class="small">${etc.map(v => `${esc(v)} ${vals.filter(x => x === v).length}`).join(', ')}</td>
-        <td>${p.staff ? `<span class="badge ok">연결됨</span> <span class="small muted">${p.staff.kind === '정직원' ? '유성 정직원' : '현장 인건비'}</span>` : `<label class="small"><input type="checkbox" data-agreg="${i}" checked> 새로 등록</label> <select data-agkind="${i}"><option value="정직원" ${/기획/.test(p.team) ? 'selected' : ''}>유성 정직원</option><option value="현장" ${/기획/.test(p.team) ? '' : 'selected'}>현장 인건비</option></select>`}</td></tr>`; }).join('')}
-      </tbody></table></div>
-      <label class="small"><input type="checkbox" id="agOver"> 이미 입력한 칸도 엑셀 값으로 덮어쓰기</label>`;
-  modal('출근부 엑셀 불러오기', body, [{ label: '취소' }, {
-    label: '출근부에 반영', cls: 'primary', onClick: root => {
-      const ym2 = $('#agYm', root).value || ym, over = $('#agOver', root).checked;
-      const att = nest(db.attendance, db.cur, ym2); let n = 0, added = 0;
-      list.forEach((p, i) => {
-        let st = p.staff;
-        if (!st) {
-          const reg = root.querySelector(`[data-agreg="${i}"]`); if (!reg || !reg.checked) return;
-          st = { id: uid(), siteId: db.cur, name: p.name, team: p.team, title: p.title, active: true, kind: root.querySelector(`[data-agkind="${i}"]`).value };
-          db.staff.push(st); added++;
-        } else { if (!st.title && p.title) st.title = p.title; if (!st.team && p.team) st.team = p.team; }
-        const rec = att[st.id] = att[st.id] || {};
-        Object.entries(p.days).forEach(([d, v]) => { if (over || rec[d] === undefined || rec[d] === '') { rec[d] = v; n++; } });
-      });
-      state.ym = ym2; state.tab = 'meal'; state.mealSub = 'att';
-      save(); render(); toast(`${ymLabel(ym2)} 출근부 ${n}칸을 반영했습니다${added ? ` · 직원 ${added}명 등록` : ''}`);
     }
   }]);
 }

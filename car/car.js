@@ -1,0 +1,302 @@
+/* 의정부현장 차량 운행 — 휴대폰 앱 (로그인 없이 출발·도착 계기판 사진과 키로수 보내기)
+ * 설치 링크: …/car/#k=<열쇠>  (PC 프로그램 → 차량 운행 → [링크 복사]. # 뒤는 인터넷 서버로 전송되지 않고 이 휴대폰에만 저장)
+ * 열쇠 = { v, a: 드롭박스 앱 키, t: 올리기 전용 토큰, l: 링크 id, s: [[현장 id, 이름]], c: [[차량 id, 이름], …] }
+ * 영수증 앱(m/)과 같은 드롭박스 사진함의 /car 폴더로 올라감: 사진(원본 그대로) + 같은 이름의 정보(.json).
+ * 한 번 운행 = [출발] 사진·키로수 보내기 → [도착] 사진·키로수 보내기 (같은 운행 id 로 PC 가 한 줄로 합침)
+ * 신호가 없으면 휴대폰에 모아 두었다가 앱을 다시 열거나 인터넷이 연결되면 다시 보냄. */
+'use strict';
+const C_VER = '2026.12.10';
+const $ = (s, r = document) => r.querySelector(s);
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad2 = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const hm = d => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+const stampOf = d => `${ymd(d)} ${hm(d)}:${pad2(d.getSeconds())}`;
+const fmt = n => Math.round(n || 0).toLocaleString('ko-KR');
+const kmOf = v => Math.round(+String(v ?? '').replace(/[^\d.]/g, '') || 0);
+const lsGet = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } };
+const UA = navigator.userAgent;
+const IS_IOS = /iPad|iPhone|iPod/.test(UA) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const IN_KAKAO = /KAKAOTALK/i.test(UA);
+
+/* ---------- 설치 열쇠 ---------- */
+function b64urlText(s) {
+  s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+  const bin = atob(s), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(u);
+}
+function parseKey(text) {
+  const m = String(text || '').match(/[#&?]k=([A-Za-z0-9_-]{20,})/); if (!m) return null;
+  try { const o = JSON.parse(b64urlText(m[1])); if (o && o.a && o.t && o.l && Array.isArray(o.s) && Array.isArray(o.c)) return o; } catch (e) { }
+  return null;
+}
+let cfg = lsGet('ysc.cfg', null);
+let me = lsGet('ysc.me', { name: '', car: '', work: '부동산 영업', keep: true });
+let trip = lsGet('ysc.trip', null);   // 출발을 보내고 아직 도착을 안 보낸 운행
+const S = { page: 'main', busy: false, photo: null, f: {}, linkBad: lsGet('ysc.bad', false), net: false, q: 0, pasteErr: '' };
+function adoptHash() {
+  const h = location.hash; if (!/k=/.test(h)) return;
+  if (h === lsGet('ysc.hash', '')) return;
+  const k = parseKey(h); if (!k) return;
+  setCfg(k); lsSet('ysc.hash', h);
+  if (!IS_IOS) history.replaceState(null, '', location.pathname);
+}
+function setCfg(k) {
+  cfg = k; TOK = null; lsSet('ysc.cfg', k); S.linkBad = false; lsSet('ysc.bad', false);
+  if (!k.c.some(x => x[0] === me.car)) { me.car = k.c.length === 1 ? k.c[0][0] : ''; saveMe(); }
+}
+const saveMe = () => lsSet('ysc.me', me);
+const saveTrip = () => lsSet('ysc.trip', trip);
+const carName = id => ((cfg && cfg.c.find(x => x[0] === id)) || [, ''])[1];
+
+/* ---------- 보낼 사진 모아 두기 (IndexedDB) ---------- */
+const qdb = {
+  open() { return new Promise((ok, no) => { const r = indexedDB.open('ysc', 1); r.onupgradeneeded = () => r.result.createObjectStore('q', { keyPath: 'id' }); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); },
+  async tx(mode, fn) { const d = await this.open(); return new Promise((ok, no) => { const t = d.transaction('q', mode); const r = fn(t.objectStore('q')); t.oncomplete = () => ok(r && r.result); t.onerror = () => no(t.error); }); },
+  add(v) { return this.tx('readwrite', s => s.put(v)); },
+  del(id) { return this.tx('readwrite', s => s.delete(id)); },
+  all() { return this.tx('readonly', s => s.getAll()); },
+};
+
+/* ---------- 드롭박스 (영수증 앱과 같음) ---------- */
+let TOK = null, TOKP = null;
+function token(force) {
+  if (!force && TOK && TOK.exp > Date.now() + 60000) return Promise.resolve(TOK.v);
+  return TOKP || (TOKP = tokenGet().finally(() => { TOKP = null; }));
+}
+async function tokenGet() {
+  let r;
+  try { r = await fetch('https://api.dropboxapi.com/oauth2/token', { method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: cfg.t, client_id: cfg.a }) }); }
+  catch (e) { throw new Error('NET'); }
+  if (r.status === 400 || r.status === 401) throw new Error('LINK');
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const j = await r.json(); TOK = { v: j.access_token, exp: Date.now() + (j.expires_in || 14400) * 1000 };
+  return TOK.v;
+}
+async function upload(path, body) {
+  for (let a = 0, re401 = false; a < 6; a++) {
+    let r;
+    try {
+      r = await fetch('https://content.dropboxapi.com/2/files/upload', { method: 'POST', body, headers: {
+        Authorization: 'Bearer ' + await token(),
+        'Dropbox-API-Arg': JSON.stringify({ path, mode: 'add', autorename: true, mute: true }),   // 경로는 영문·숫자만 (헤더에 한글 불가)
+        'Content-Type': 'application/octet-stream' } });
+    } catch (e) { if (e.message === 'LINK') throw e; throw new Error('NET'); }
+    if (r.ok) return;
+    if (r.status === 401 && !re401) { re401 = true; TOK = null; continue; }
+    if ((r.status === 429 || r.status >= 500) && a < 5) {
+      const s = Math.min(10, +r.headers.get('Retry-After') || a + 1);
+      await new Promise(ok => setTimeout(ok, s * 1000 + Math.random() * 700)); continue;
+    }
+    throw new Error(r.status === 401 ? 'LINK' : r.status === 429 || r.status >= 500 ? 'NET' : 'HTTP ' + r.status);
+  }
+  throw new Error('NET');
+}
+
+/* ---------- 사진: 원본 그대로 (계기판 글자가 잘 보이게) · 찍은 시각 ---------- */
+// 찍은 시각 = 사진 안 촬영 정보(EXIF DateTimeOriginal) → 없으면 파일 시각
+async function exifTime(file) {
+  try {
+    const b = new DataView(await file.slice(0, 256 * 1024).arrayBuffer());
+    if (b.getUint16(0) !== 0xFFD8) return '';
+    for (let o = 2; o + 10 < b.byteLength;) {
+      const mk = b.getUint16(o), len = b.getUint16(o + 2);
+      if (mk === 0xFFE1 && b.getUint32(o + 4) === 0x45786966) {
+        const t = o + 10, le = b.getUint16(t) === 0x4949, u16 = p => b.getUint16(t + p, le), u32 = p => b.getUint32(t + p, le);
+        const tag = (ifd, want) => { const n = u16(ifd); for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; if (u16(e) === want) return e; } return -1; };
+        const str = e => { const n = u32(e + 4), off = u32(e + 8); let s = ''; for (let i = 0; i < n - 1; i++) s += String.fromCharCode(b.getUint8(t + off + i)); return s; };
+        const ifd0 = u32(4), ex = tag(ifd0, 0x8769);
+        let e = ex >= 0 ? tag(u32(ex + 8), 0x9003) : -1;
+        if (e < 0) e = tag(ifd0, 0x0132);
+        const m = e >= 0 && str(e).match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/);
+        return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]}` : '';
+      }
+      if ((mk & 0xFF00) !== 0xFF00) break;
+      o += 2 + len;
+    }
+  } catch (e) { }
+  return '';
+}
+async function prepPhoto(file) {   // JPG 는 원본 그대로 · 그 밖(HEIC 등)은 큰 크기 JPG 로
+  if (/jpe?g/i.test(file.type) || /\.jpe?g$/i.test(file.name || '')) return { blob: file, ext: 'jpg' };
+  try {
+    const u = URL.createObjectURL(file), im = await new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = no; i.src = u; });
+    const sc = Math.min(1, 4000 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.round(im.naturalWidth * sc); c.height = Math.round(im.naturalHeight * sc); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+    const b = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.92)); if (b && b.size > 1000) return { blob: b, ext: 'jpg' };
+  } catch (e) { }
+  return { blob: file, ext: /png/.test(file.type) ? 'png' : /hei[cf]/i.test(file.type + file.name) ? 'heic' : 'jpg' };
+}
+async function takePhoto(file) {
+  if (!file) return;
+  if (S.photo) URL.revokeObjectURL(S.photo.url);
+  const ex = await exifTime(file);
+  S.photo = { file, url: URL.createObjectURL(file), shotAt: ex || stampOf(new Date(file.lastModified || Date.now())), shotSrc: ex ? '사진 촬영 정보' : '파일 시각' };
+  render();
+}
+// 휴대폰에도 저장 (보험): 안드로이드 = 다운로드 폴더(갤러리 "Download") · 아이폰 = 공유 창 → [이미지 저장]
+// 누른 순간에 불러야 함 (브라우저 규칙) → 보내기 단추를 누르자마자 가장 먼저
+function keepCopy(file, name) {
+  try {
+    const f = new File([file], name, { type: file.type || 'image/jpeg' });
+    if (IS_IOS && navigator.canShare && navigator.canShare({ files: [f] })) { navigator.share({ files: [f] }).catch(() => { }); return; }
+    const a = document.createElement('a'), u = URL.createObjectURL(f); a.href = u; a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(u); a.remove(); }, 4000);
+  } catch (e) { }
+}
+
+/* ---------- 보내기 ---------- */
+const stamp = () => { const d = new Date(); return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`; };
+const rand = () => Math.random().toString(36).slice(2, 8);
+function readForm() { ['rider', 'dest', 'work', 'driver', 'km'].forEach(k => { const el = $('#f_' + k); if (el) S.f[k] = el.value; }); const c = $('#f_car'); if (c) { me.car = c.value; saveMe(); } }
+async function send(step) {
+  if (S.busy) return;
+  readForm();
+  const f = S.f, km = kmOf(f.km), ph = S.photo;
+  if (step === 'start' && !me.car) { toast('차량을 고르세요.'); return; }
+  if (step === 'start' && !String(f.driver || '').trim()) { toast('운전자를 적어 주세요.'); return; }
+  if (!km) { toast('계기판 키로수를 적어 주세요.'); return; }
+  if (!ph) { toast('계기판 사진을 찍어 주세요.'); return; }
+  if (step === 'end' && km < trip.km0 && !confirm(`도착 키로수(${fmt(km)})가 출발(${fmt(trip.km0)})보다 작습니다. 그대로 보낼까요?`)) return;
+  const now = new Date(), shot = ph.shotAt ? new Date(ph.shotAt.replace(' ', 'T')) : now;
+  const car = step === 'start' ? me.car : trip.car, cname = carName(car) || (trip && trip.carName) || '';
+  if (me.keep) keepCopy(ph.file, `차량_${ph.shotAt.replace(/[-: ]/g, '').slice(0, 12)}_${step === 'start' ? '출발' : '도착'}_${cname.replace(/[\\/:*?"<>|]/g, '')}.jpg`);
+  S.busy = true; render();
+  if (step === 'start') {
+    trip = { id: `${stamp()}_${rand()}`, car, carName: cname, driver: f.driver.trim(), rider: (f.rider || '').trim(), dest: (f.dest || '').trim(), work: (f.work || '').trim(), km0: km, date: ymd(shot), time: hm(shot) };
+    me.work = trip.work; if (!me.name) me.name = trip.driver; saveMe();
+  } else { trip.rider = (f.rider || '').trim(); trip.dest = (f.dest || '').trim(); trip.work = (f.work || '').trim(); }
+  const id = `${stamp()}_${rand()}`;
+  try {
+    const { blob, ext } = await prepPhoto(ph.file);
+    const meta = { v: 1, kind: 'car', l: cfg.l, site: cfg.s[0] ? cfg.s[0][0] : '', step, trip: trip.id, car, carName: cname, date: trip.date, time: trip.time,
+      driver: trip.driver, rider: trip.rider, dest: trip.dest, work: trip.work, km, shotAt: ph.shotAt, shotSrc: ph.shotSrc, at: now.toISOString(), by: me.name, ext };
+    await qdb.add({ id, blob, meta });
+  } catch (e) { S.busy = false; toast('사진을 저장하지 못했습니다: ' + e.message); render(); return; }
+  const log = lsGet('ysc.log', []);
+  if (step === 'start') log.unshift({ trip: trip.id, date: trip.date, car: cname, km0: km, km1: 0, ok: 0, n: 1 });
+  else { const lg = log.find(x => x.trip === trip.id); if (lg) { lg.km1 = km; lg.n = 2; } else log.unshift({ trip: trip.id, date: trip.date, car: cname, km0: trip.km0, km1: km, ok: 0, n: 1 }); }
+  lsSet('ysc.log', log.slice(0, 30));
+  if (step === 'start') saveTrip(); else { trip = null; saveTrip(); }
+  URL.revokeObjectURL(ph.url); S.photo = null; S.f = {}; S.busy = false; render();
+  toast(step === 'start' ? '출발을 기록했습니다. 도착하면 [도착]을 보내세요.' : '도착을 기록했습니다.');
+  await flushQ(true);
+}
+const SEND_PAR = 2;
+let flushing = false, flushAgain = false;
+async function flushQ(loud) {
+  if (!cfg) return;
+  if (flushing) { flushAgain = true; return; }
+  flushing = true; flushAgain = false;
+  let items = []; try { items = await qdb.all(); } catch (e) { }
+  items.sort((a, b) => a.id.localeCompare(b.id));
+  let ok = 0, err = '', next = 0;
+  const one = async it => {
+    await upload(`/car/${it.id}.${it.meta.ext || 'jpg'}`, it.blob);
+    await upload(`/car/${it.id}.json`, new Blob([JSON.stringify(it.meta)], { type: 'application/json' }));   // 정보는 사진 다음에 (PC 는 정보 파일을 보고 가져감)
+    await qdb.del(it.id); ok++;
+    const log = lsGet('ysc.log', []), lg = log.find(x => x.trip === it.meta.trip); if (lg) { lg.ok++; lsSet('ysc.log', log); }
+  };
+  if (items.length) setBusy(`보내는 중 0 / ${items.length}장`);
+  await Promise.all(Array.from({ length: Math.min(SEND_PAR, items.length) }, async () => {
+    while (!err && next < items.length) { const it = items[next++]; try { await one(it); setBusy(`보내는 중 ${ok} / ${items.length}장`); } catch (e) { err = err || e.message; } }
+  }));
+  flushing = false; setBusy('');
+  if (flushAgain && !err) return flushQ(loud);
+  S.q = items.length - ok;
+  if (err === 'LINK') { S.linkBad = true; lsSet('ysc.bad', true); }
+  S.net = err === 'NET';
+  if (ok && !err && loud) toast(`사진 ${ok}장을 보냈습니다.`);
+  else if (err === 'NET' && loud) toast(`인터넷이 안 돼서 ${S.q}장을 휴대폰에 모아 두었습니다. 연결되면 자동으로 보냅니다.`);
+  else if (err === 'LINK') toast('설치 링크가 막혔습니다. 경리에게 새 링크를 받으세요.');
+  else if (err) toast('보내지 못했습니다: ' + err);
+  render();
+}
+let busyT = '';
+function setBusy(t) { busyT = t; const n = $('#sendNote'); if (n) { n.textContent = t; n.classList.toggle('hide', !t); } }
+
+/* ---------- 화면 ---------- */
+let toastT = null;
+function toast(msg) { let el = $('.toast'); if (!el) { el = document.createElement('div'); el.className = 'toast'; document.body.appendChild(el); } el.textContent = msg; clearTimeout(toastT); toastT = setTimeout(() => el.remove(), 3200); }
+function setupView(msg) {
+  return `${msg ? `<div class="note bad">${esc(msg)}</div>` : ''}<div class="card"><h2>처음 한 번</h2>
+    <p>경리에게 받은 <b>차량 운행 링크</b>를 눌러 열어 주세요. 이미 열었는데 이 화면이 보이면 링크 글 전체를 복사해 아래에 붙여 넣으세요.</p>
+    <textarea id="pasteIn" rows="3" placeholder="링크 붙여 넣기"></textarea>${S.pasteErr ? `<p class="muted" style="color:var(--bad)">${esc(S.pasteErr)}</p>` : ''}
+    <button class="btn pri" id="pasteBtn" type="button" style="margin-top:10px">확인</button></div>
+    ${IN_KAKAO ? '<div class="note warn">카카오톡 안에서 열렸습니다. 오른쪽 위 ⋮ → <b>다른 브라우저로 열기</b>(크롬·Safari)를 눌러 주세요.</div>' : ''}`;
+}
+function nameView() {
+  return `<div class="card"><h2>내 이름</h2><p class="muted">운전자 칸에 미리 들어갑니다.</p>
+    <input id="nameIn" value="${esc(me.name)}" placeholder="예: 홍길동" autocomplete="name"><button class="btn pri" id="nameBtn" type="button" style="margin-top:10px">저장</button></div>`;
+}
+const shotHtml = () => (S.photo ? `<div class="shot"><img src="${S.photo.url}" alt=""><div>찍은 시각 ${esc(S.photo.shotAt)} <span class="muted">(${esc(S.photo.shotSrc)})</span></div></div>` : '');
+const photoBtns = () => `<button class="btn ${S.photo ? '' : 'big'}" id="camBtn" type="button" style="margin-top:12px">📷 계기판 ${S.photo ? '다시 찍기' : '사진 찍기'}</button>${shotHtml()}
+  <button class="lnk" id="picBtn" type="button">사진첩에서 고르기</button>`;
+const keepBox = () => `<label class="chk"><input type="checkbox" id="keepIn" ${me.keep ? 'checked' : ''}> 보낼 때 이 휴대폰에도 사진 저장${IS_IOS ? ' (공유 창에서 [이미지 저장])' : ''}</label>`;
+function departView() {
+  const f = S.f, cars = cfg.c;
+  return `<div class="card"><h2>출발</h2>
+    <label>차량</label>${cars.length === 1 ? `<input value="${esc(cars[0][1])}" disabled><input type="hidden" id="f_car" value="${esc(cars[0][0])}">`
+      : `<select id="f_car"><option value="">— 차량 고르기 —</option>${cars.map(([id, n]) => `<option value="${esc(id)}" ${id === me.car ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>`}
+    <label>운전자</label><input id="f_driver" value="${esc(f.driver ?? me.name)}">
+    <label>동승자</label><input id="f_rider" value="${esc(f.rider || '')}" placeholder="없으면 비워 두기">
+    <label>행선지</label><input id="f_dest" value="${esc(f.dest || '')}" placeholder="예: 민락동 부동산">
+    <label>업무내용</label><input id="f_work" value="${esc(f.work ?? me.work)}">
+    <label>출발 키로수 (계기판 누적 km)</label><input id="f_km" class="km" inputmode="numeric" value="${esc(f.km || '')}" placeholder="예: 47262">
+    ${photoBtns()}${keepBox()}
+    <button class="btn pri big" id="sendBtn" type="button" ${S.busy ? 'disabled' : ''} style="margin-top:12px">출발 보내기</button></div>`;
+}
+function arriveView() {
+  const f = S.f, t = trip, km = kmOf(f.km);
+  return `<div class="card"><h2>운행 중</h2><div class="sum"><b>차량</b><span>${esc(t.carName)}</span><b>출발</b><span>${esc(t.date)} ${esc(t.time)} · ${fmt(t.km0)} km</span><b>운전자</b><span>${esc(t.driver)}</span></div></div>
+    <div class="card"><h2>도착</h2>
+    <label>동승자</label><input id="f_rider" value="${esc(f.rider ?? t.rider)}">
+    <label>행선지</label><input id="f_dest" value="${esc(f.dest ?? t.dest)}">
+    <label>업무내용</label><input id="f_work" value="${esc(f.work ?? t.work)}">
+    <label>도착 키로수 (계기판 누적 km)</label><input id="f_km" class="km" inputmode="numeric" value="${esc(f.km || '')}" placeholder="출발 ${fmt(t.km0)}">
+    <div class="dist" id="distOut">${km > t.km0 ? `운행거리 ${fmt(km - t.km0)} km` : ''}</div>
+    ${photoBtns()}${keepBox()}
+    <button class="btn pri big" id="sendBtn" type="button" ${S.busy ? 'disabled' : ''} style="margin-top:12px">도착 보내기</button>
+    <button class="lnk" id="dropTrip" type="button">출발 기록 지우기 (잘못 보낸 때)</button></div>`;
+}
+function mainView() {
+  const log = lsGet('ysc.log', []);
+  return `${S.linkBad ? '<div class="note bad">설치 링크가 막혔습니다. 경리에게 새 링크를 받아 열어 주세요.</div>' : ''}
+    ${S.q ? `<div class="note warn">보내지 못한 사진 ${S.q}장이 휴대폰에 있습니다.<button class="btn" id="retryBtn" type="button">지금 다시 보내기</button></div>` : ''}
+    <div class="note info ${busyT ? '' : 'hide'}" id="sendNote">${esc(busyT)}</div>
+    ${trip ? arriveView() : departView()}
+    ${log.length ? `<div class="card"><h2>최근 운행</h2><ul class="log">${log.slice(0, 10).map(x => `<li><span>${esc(x.date.slice(5).replace('-', '/'))} ${esc(x.car)} · ${fmt(x.km0)}${x.km1 ? ` → ${fmt(x.km1)} (${fmt(x.km1 - x.km0)}km)` : ' 출발'}</span>
+      <b style="white-space:nowrap;color:${x.ok >= x.n ? 'var(--ok)' : 'var(--warn)'}">${x.ok >= x.n ? '✓ 보냄' : '대기'}</b></li>`).join('')}</ul></div>` : ''}`;
+}
+function settingsView() {
+  return `<div class="card"><h2>설정</h2><label>내 이름</label><input id="nameIn" value="${esc(me.name)}"><button class="btn" id="nameBtn" type="button" style="margin-top:10px">이름 저장</button>
+    <label style="margin-top:16px">새 링크 붙여 넣기 (차량이 바뀌었거나 링크를 새로 받은 때)</label><textarea id="pasteIn" rows="3"></textarea>${S.pasteErr ? `<p class="muted" style="color:var(--bad)">${esc(S.pasteErr)}</p>` : ''}
+    <button class="btn" id="pasteBtn" type="button" style="margin-top:10px">링크 바꾸기</button>
+    <button class="btn" id="backBtn" type="button" style="margin-top:16px">돌아가기</button><p class="muted">버전 ${C_VER}</p></div>`;
+}
+function render() {
+  const app = $('#app'), menu = $('#menuBtn');
+  menu.classList.toggle('hide', !cfg);
+  app.innerHTML = !cfg ? setupView() : S.page === 'set' ? settingsView() : !me.name ? nameView() : mainView();
+  bind();
+}
+function bind() {
+  const on = (id, fn) => { const el = $('#' + id); if (el) el.onclick = fn; };
+  on('pasteBtn', () => { const k = parseKey($('#pasteIn').value); if (!k) { S.pasteErr = '링크를 알아볼 수 없습니다. 받은 글 전체를 붙여 넣어 주세요.'; render(); return; } S.pasteErr = ''; setCfg(k); S.page = 'main'; render(); toast('링크를 저장했습니다.'); flushQ(); });
+  on('nameBtn', () => { const v = $('#nameIn').value.trim(); if (v.length < 2) { toast('이름을 적어 주세요.'); return; } me.name = v; saveMe(); S.page = 'main'; render(); toast('저장했습니다.'); });
+  on('backBtn', () => { S.page = 'main'; render(); });
+  on('camBtn', () => { readForm(); const i = $('#camIn'); i.value = ''; i.click(); });
+  on('picBtn', () => { readForm(); const i = $('#picIn'); i.value = ''; i.click(); });
+  on('sendBtn', () => send(trip ? 'end' : 'start'));
+  on('retryBtn', () => flushQ(true));
+  on('dropTrip', () => { if (!confirm('출발 기록을 지울까요? (이미 보낸 출발 사진은 경리 PC에서 지워야 합니다)')) return; trip = null; saveTrip(); S.f = {}; render(); });
+  const keep = $('#keepIn'); if (keep) keep.onchange = () => { me.keep = keep.checked; saveMe(); };
+  const km = $('#f_km'), dist = $('#distOut'); if (km && dist && trip) km.oninput = () => { const v = kmOf(km.value); dist.textContent = v > trip.km0 ? `운행거리 ${fmt(v - trip.km0)} km` : ''; };
+}
+$('#menuBtn').onclick = () => { readForm(); S.page = S.page === 'set' ? 'main' : 'set'; render(); };
+$('#camIn').onchange = e => takePhoto(e.target.files[0]);
+$('#picIn').onchange = e => takePhoto(e.target.files[0]);
+window.addEventListener('online', () => flushQ());
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushQ(); });
+adoptHash(); render(); flushQ();

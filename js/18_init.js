@@ -3,7 +3,7 @@
 'use strict';
 
 /* 화면 이름 → 그리는 함수 (모든 파일이 읽힌 뒤라야 하므로 여기 둠) */
-const VIEWS = { home: viewHome, card: viewCard, cash: viewCash, meal: viewMeal, pay: viewPay, monthly: viewMonthly, pl: viewPlTab, bill: viewBill, asset: viewAsset, pumui: viewPumui, budget: viewBudget, settings: viewSettings, appset: viewSettings, close: viewClose, help: viewHelp };
+const VIEWS = { pumui: viewPumui, card: viewCard, settings: viewSettings, appset: viewSettings };
 
 /* ================= 이벤트: 입력 변경 ================= */
 const CH = {
@@ -22,75 +22,13 @@ const CH = {
   cardFilter: el => { state.cardFilter = el.value; },
   cardSel: el => { const s = state.cardSel || (state.cardSel = new Set()); el.checked ? s.add(el.dataset.id) : s.delete(el.dataset.id); },
   cardSelAll: el => { state.cardSel = new Set(el.checked ? state.cardListIds || [] : []); },
-  done: el => {
-    const key = el.dataset.key;
-    if (el.checked) {
-      const blockers = taskBlockers(db.cur, el.dataset.ym, key);   // 남은 항목이 있으면 한 번 묻고, 그래도 완료할 수 있음 (종이 영수증을 붙이는 경우 등)
-      if (blockers.length && !confirm(`아직 남은 항목이 있습니다.\n\n${blockers.join('\n')}\n\n그래도 완료로 표시할까요?`)) { el.checked = false; return; }
-    }
-    nest(db.done, db.cur, el.dataset.ym)[key] = el.checked;
-  },
-  includeSnack: el => { state.includeSnack = el.checked; },
-  payMore: el => { state.payMore = el.checked; },
-  pmStatus: el => {
-    const f = pmFind(el.dataset.id); if (!f) return;
-    if (el.value === '결재완료' && !(f.x.scans || []).length) {
-      const reason = prompt('연결된 스캔본이 없습니다. 결재 증빙을 별도로 보관한 위치나 예외 사유를 입력해 주세요. 취소하면 상태를 변경하지 않습니다.');
-      if (!reason || !reason.trim()) { el.value = f.x.status; toast('예외 사유를 입력해야 스캔본 없이 결재완료 처리할 수 있습니다.'); return; }
-      f.x.scanExceptionReason = reason.trim();
-    } else if (el.value !== '결재완료') f.x.scanExceptionReason = '';
-    f.x.status = el.value; el.className = `pm-st ${pmStCls(el.value)}`;
-    pmFileSync(f.x.id, false);   // 15: 작성중 ↔ 작성 끝 → 엑셀을 A. 기안품의 ↔ C. 작성완료 로 옮김
-  },
-  pmFilter: el => { state.pmFilter = el.value; },
-  pmQ: el => { state.pmQ = el.value; },
-  cater: el => { const c = caterOf(state.ym); const r = c.days[el.dataset.d] = c.days[el.dataset.d] || {}; const f = el.dataset.f;
-    if (f === 'plan' || f === 'ext') { const m = r[f] = r[f] || {}, v = toNum(el.value); if (v) m[el.dataset.l] = v; else delete m[el.dataset.l]; return; }   // 소속별 출근예정 · 외부 소속 실제
-    r[f] = f === 'ok' ? el.checked : f === 'note' ? el.value : toNum(el.value); },
-  caterSeg: el => {   // 캐터링 업체 표 (08 mealCater): k=0 첫 업체(c.vendor·단가), k≥1 달 중간 바뀐 업체 c.chg[k-1]
-    const c = caterOf(state.ym), k = +el.dataset.k, f = el.dataset.f, v = f === 'vatEx' ? el.checked : f === 'name' ? el.value.trim() : toNum(el.value);
-    const segs = caterSegs(c), g = segs[k]; if (!g) return;
-    if (k === 0) { c[f === 'name' ? 'vendor' : f] = v; if (f === 'vatEx') site().caterVatEx = v; }
-    else { const x = (c.chg || []).find(y => toNum(y.from) === g.from && (y.name || '') === g.name) || c.chg[k - 1]; x[f] = f === 'from' ? Math.min(daysIn(state.ym), Math.max(2, v || 2)) : v; }
-    if (f === 'name' && v && k === segs.length - 1) site().caterVendor = v;   // 마지막 업체 = 다음에 새로 시작하는 달의 기본
-  },
-  vendor: el => { const v = db.vendors.find(x => x.id === el.dataset.id); if (!v) return; v[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; },
-  bgMeta: el => bgCh('meta', el), bgSup: el => bgCh('sup', el), bgPh: el => bgCh('ph', el), bgItem: el => bgCh('item', el),   // 14c 예산
-  mrow: el => { const m = monthOf(db.cur, el.dataset.ym || state.ym); const r = m.rows[el.dataset.id] = m.rows[el.dataset.id] || {}; r[el.dataset.f] = ['period', 'qty', 'endDate', 'diffReason', 'ckNote'].includes(el.dataset.f) ? el.value.trim() : toNum(el.value); if (el.dataset.f === 'ckNote') { delete r.qty; delete r.diffReason; } if (/^(ys|sh)$/.test(el.dataset.f)) { delete r.caterAuto; r.caterManual = true; } if (el.dataset.f === 'period') delete r.caterManual; },   // 사용기간을 고치면 캐터링 금액은 그 기간으로 다시 자동 (09 caterAutoApply)   // 비고 = 예전 대수·인원 + 변동 사유를 합친 칸 · data-ym = 업체별 월 지출 표(여러 달)
-  mck: el => { const m = monthOf(db.cur, state.ym), v = db.vendors.find(x => x.id === el.dataset.id); if (!v) return; const r = m.rows[v.id] = m.rows[v.id] || {}; r.ck = r.ck || {}; r.ck[el.dataset.k] = el.value; v.ckDef = v.ckDef || {}; v.ckDef[el.dataset.k] = el.value === 'na' ? 'na' : 'need'; },
+  pmSite: el => { pmSoloSet({ [el.dataset.f]: el.dataset.f === 'name' ? siteShort(el.value) : el.value.trim() }); },   // 14 폴더 없이 쓰는 품의서 기본정보
+  pmAppr: el => { const ap = pmSolo().approvers || []; while (ap.length < 6) ap.push({ title: '', name: '' }); ap[+el.dataset.i][el.dataset.f] = el.value.trim().replace(/\s*\/\s*/g, '/'); pmSoloSet({ approvers: ap }); },
   site: el => { const s = site(); s[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.dataset.num ? toNum(el.value) : el.dataset.f === 'name' ? siteShort(el.value) : el.value; },   // 약칭 끝 "현장" 은 뺌 (01 siteShort)
-  feeDoc: el => { const s = site(); s.feeDoc = s.feeDoc || {}; s.feeDoc[el.dataset.f] = el.value; },   // 설정 › 분양대행수수료 청구공문 (12d)
-  taxSet: el => { const t = db.settings.tax = db.settings.tax || {}; t[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value.trim() === '' ? '' : toNum(el.value); },   // 설정 › 원천세 (00 taxOpt)
   appr: el => { site().approvers[+el.dataset.i][el.dataset.f] = el.dataset.f === 'name' ? el.value.trim().replace(/\s*\/\s*/g, '/') : el.value; },   // "상무 / 홍길동" → "상무/홍길동" (결재본처럼 붙여 써야 칸에 다 들어감)
   staff: el => { const p = db.staff.find(x => x.id === el.dataset.id); if (!p) return; p[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value.trim(); },
-  payDoc: el => { const d = payDocsOf(state.ym); const c = d[el.dataset.co] = d[el.dataset.co] || {}; c[el.dataset.k] = el.checked; },
-  staffDoc: el => { const p = db.staff.find(x => x.id === el.dataset.id); if (!p) return; p.docs = p.docs || {}; p.docs[el.dataset.k] = el.checked; },
   cardm: el => { const c = db.cards.find(x => x.id === el.dataset.id); if (!c) return; c[el.dataset.f] = el.dataset.f === 'last4' ? el.value.replace(/\D/g, '').slice(-4) : el.dataset.f === 'limit' ? toNum(el.value) || '' : el.value; },
-  pay: el => {
-    const p = db.staff.find(x => x.id === el.dataset.id); if (!p) return;
-    const rec = payRec(db.cur, state.ym, p), f = el.dataset.f;
-    let v = el.value;
-    if (['rate', 'otRate', 'mealRate', 'otHours', 'mealDays', 'incentive'].includes(f)) v = toNum(v);
-    else if (f === 'workDays' || f === 'prorate') v = String(v).trim() === '' ? null : toNum(v);
-    const prevRec = ((db.payroll[db.cur] || {})[ymAdd(state.ym, -1)] || {})[p.id];   // 지난달에 그 단가로 지급한 적이 있을 때만 "언제부터?" — 처음 정하는 달(팀 단가 → 팀장만 다르게 등)은 바로 이 달 전체
-    if (f === 'rate' && toNum(rec.rate) && v && v !== toNum(rec.rate) && !rec.chg && prevRec && toNum(prevRec.rate)) { setTimeout(() => payRateAsk(p, v), 0); return; }   // 단가를 바꾸면 "언제부터 적용?" (11 payRateAsk) — 취소하면 그대로
-    rec[f] = v;
-    if (PAY_FIELDS.includes(f)) { p.pay = p.pay || {}; p.pay[f] = v; }
-  },
-  billF: el => { state.billF = el.value; },
-  assetK: el => { state.assetK = el.value; },   // 12c 자산·집기 거르기
-  assetS: el => { state.assetS = el.value.replace(/\s*\(\d+\)$/, ''); },
-  pl: el => { const m = nest(db.pl, db.cur, el.dataset.ym); const v = String(el.value).trim(); if (v === '') delete m[el.dataset.k]; else m[el.dataset.k] = toNum(v); },
-  teamPay: el => { if (!isAdmin()) return; const f = el.dataset.f, v = String(el.value).trim(); setTeamPay(el.dataset.key, f, f === 'rate' ? (v === '' ? '' : toNum(v)) : v); },
-  teamOutChk: el => { const st = site(); st.outFree = st.outFree || {}; st.outFree[el.dataset.key] = !el.checked; },
-  teamStart: el => { const st = site(), ws = st.workStarts = st.workStarts || {}, v = normHM(el.value); if (v) ws[el.dataset.key] = v; else { delete ws[el.dataset.key]; if (el.value.trim()) toast('시각은 10:00 처럼 입력하세요.'); } },
-  mealTeamRate: el => { const v = String(el.value).trim(); setMealTeamRate(el.dataset.key, v === '' ? null : toNum(v)); },
   setting: el => { const f = el.dataset.f; db.settings[f] = f === 'teamOrder' ? el.value : Math.max(1, Math.min(31, parseInt(el.value, 10) || 1)); },   // 설정 › 정산 기한: 날짜 칸(1~31) · 직원 구분 정렬 순서(글자)
-  secOpt: el => { if (!secOptEditable()) return; db.settings.sec = db.settings.sec || {}; const o = db.settings.sec.opt = secOpt(); o[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value.trim(); },
-  secTab: el => { if (!secOptEditable()) return; db.settings.sec = db.settings.sec || {}; const o = db.settings.sec.opt = secOpt(); const t = new Set(o.tabs || []); if (el.checked) t.add(el.dataset.k); else t.delete(el.dataset.k); o.tabs = [...t]; },
-  secRem: el => { secRemember(el.checked); },
-  closeItem: el => { const s = site(); s.closeList = s.closeList || {}; const x = s.closeList[el.dataset.k] = s.closeList[el.dataset.k] || {}; x[el.dataset.f] = el.type === 'checkbox' ? el.checked : el.value; if (el.dataset.f === 'done' && el.checked && !x.date) x.date = todayStr(); },
-  siteClosing: el => { site().closing = el.checked; },
 };
 
 /* ================= 시작 ================= */
@@ -116,32 +54,29 @@ function browserWarn() {
   el.querySelector('button').onclick = () => el.remove();
   document.body.appendChild(el);
 }
+const closeAttMenu = () => { const m = $('#attMenu'); if (m) m.remove(); };   // 법인카드 줄 오른쪽 클릭 메뉴 닫기
 async function init() {
   try { browserWarn(); } catch (e) { }
   db = defaultDb(); normalizeDb();
   const now = new Date();
-  state.ym = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`; state.homeDay = todayStr();   // 처음 열면 이번 달 · 오늘 날짜 선택
+  state.ym = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;   // 처음 열면 이번 달
+  state.tab = 'pumui';
   let savedView = null;
   try { savedView = JSON.parse(sessionStorage.getItem(VIEW_SESSION_KEY) || 'null'); } catch (e) { }
   if (savedView && typeof savedView === 'object') {
     if (savedView.tab && VIEWS[savedView.tab]) state.tab = savedView.tab;
     if (/^\d{4}-\d{2}$/.test(savedView.ym || '')) state.ym = savedView.ym;
     if (typeof savedView.setSub === 'string') state.setSub = savedView.setSub;
-    if (typeof savedView.mealSub === 'string') state.mealSub = savedView.mealSub;
-    if (typeof savedView.mealGroup === 'string') state.mealGroup = savedView.mealGroup;
-    if (typeof savedView.caterSub === 'string') state.caterSub = savedView.caterSub;
   }
   const hp = new URLSearchParams(location.hash.slice(1));
   if (hp.get('tab') && VIEWS[hp.get('tab')]) state.tab = hp.get('tab');
   if (/^\d{4}-\d{2}$/.test(hp.get('ym') || '')) state.ym = hp.get('ym');
-  if (hp.get('sub')) { if (hp.get('tab') === 'settings') state.setSub = hp.get('sub'); else state.mealSub = hp.get('sub'); }
-  if (hp.get('grp')) state.mealGroup = hp.get('grp');
   if (hp.get('set')) state.setSub = hp.get('set');
-  if (state.mealGroup === 'cater') { state.mealGroup = '현장'; state.mealSub = 'cater'; }   // 예전 출근부 안 캐터링 칸 → 출근·식대 › 캐터링 (예전 'cater' 탭은 05 render 가 바꿈)
+  if (hp.get('solo')) state.pmSolo = true;   // #solo=1 = 폴더 없이 품의서 바로
   // 새로고침 뒤 "이어서 열기" 화면: 아무 곳이나 누르거나 키를 누르면 전에 연 폴더 권한을 다시 받음 (브라우저 규칙상 사용자가 한 번은 눌러야 함)
   let reopening = false;
   const gateReopen = ev => {
-    if (reopening || FS.ready || !state.savedRootName || state.bgSolo || state.gateFull || !document.body.classList.contains('data-gate')) return;
+    if (reopening || FS.ready || !state.savedRootName || state.pmSolo || state.gateFull || !document.body.classList.contains('data-gate')) return;
     if (ev.target.closest && ev.target.closest('[data-act], input, select, textarea, .modal-bg, a')) return;
     reopening = true; reopenRoot().finally(() => { reopening = false; });
   };
@@ -152,10 +87,8 @@ async function init() {
     const el = ev.target.closest('[data-act]');
     if (el && (view.contains(el))) { ACT[el.dataset.act] && ACT[el.dataset.act](el, ev); }
   });
-  view.addEventListener('contextmenu', ev => { const el = ev.target.closest('[data-act="attCell"]'); if (el) attMenu(ev, el); });   // 출근부 칸: 사진·지각 사유
-  view.addEventListener('contextmenu', ev => { const el = ev.target.closest('[data-ch="pl"]'); if (el) { ev.preventDefault(); plMemo(el); } });   // 현장 손익 칸: 메모
   view.addEventListener('contextmenu', ev => {   // 법인카드 목록 줄: 오른쪽 클릭 → 작은 메뉴 [🗑 삭제] (영수증 파일도 같이). 칸 안 글자를 선택해 둔 때는 원래 메뉴(복사)
-    if (state.tab !== 'card' && state.tab !== 'cash') return;   // 전도금 목록도 같음
+    if (state.tab !== 'card') return;
     const tr = ev.target.closest('tr[data-txid]'); if (!tr) return;
     const inp = ev.target.closest('input,textarea'); if (inp && typeof inp.selectionStart === 'number' && inp.selectionStart !== inp.selectionEnd) return;
     ev.preventDefault(); closeAttMenu();
@@ -215,27 +148,22 @@ async function init() {
   });
   view.addEventListener('keydown', ev => {
     if (ev.key === 'Enter' && /^newStaff(Team)?$/.test(ev.target.id)) { ev.preventDefault(); setTimeout(() => { const b = view.querySelector('[data-act="addStaff"]'); if (b) b.click(); }, 0); return; }   // (한글 입력 중이면 글자가 확정된 뒤에)   // 설정 직원 추가: 엔터 = [추가]
-    if (ev.key === 'Enter' && (ev.target.tagName === 'INPUT' || ev.target.matches('textarea.memo2')) && ev.target.closest('table')) {
+    if (ev.key === 'Enter' && (ev.target.tagName === 'INPUT' || ev.target.matches('textarea.memo2')) && ev.target.closest('table') && !ev.target.closest('.pw')) {   // 품의서 표(14)는 따로
       // 엔터: 아래 행 같은 칸으로 이동
       const td = ev.target.closest('td'), tr = td.parentElement, idx = [...tr.children].indexOf(td);
       const next = tr.nextElementSibling && tr.nextElementSibling.children[idx];
       const inp = next && next.querySelector('input,select,textarea');
       ev.target.dispatchEvent(new Event('change', { bubbles: true }));
       if (inp) setTimeout(() => { const f = inp.dataset.fid; const el = f ? view.querySelector(`[data-fid="${CSS.escape(f)}"]`) : null; (el || inp).focus(); }, 10);
-      else if (ev.target.dataset.f === 'amount') {   // 전도금 마지막 줄 금액에서 엔터 → 새 지출 줄 (마우스로 [+ 지출] 다시 누르지 않게)
-        const t = db.tx.find(x => x.id === ev.target.dataset.id);
-        if (t && t.src === 'cash' && t.kind === 'out' && t.amount) setTimeout(() => ACT.addTx({ dataset: { src: 'cash', kind: 'out' } }), 30);
-      }
       ev.preventDefault();
     }
   });
-  $('#tabs').addEventListener('click', ev => { const b = ev.target.closest('button[data-tab]'); if (!b) return; if (hiddenTab(b.dataset.tab)) { secUnlockDialog(b.dataset.tab); return; } dropBlankTx(); state.tab = b.dataset.tab; state.lockedTab = ''; if ((state.tab === 'settings') === SET_APP.includes(state.setSub)) state.setSub = '';   /* 메뉴로 누르면 그 설정의 첫 탭 (05 render 가 setSub 로 현장/프로그램 설정을 맞추므로) */ render(); window.scrollTo(0, 0); });
+  $('#tabs').addEventListener('click', ev => { const b = ev.target.closest('button[data-tab]'); if (!b) return; dropBlankTx(); state.tab = b.dataset.tab; if ((state.tab === 'settings') === SET_APP.includes(state.setSub)) state.setSub = '';   /* 메뉴로 누르면 그 설정의 첫 탭 (05 render 가 setSub 로 현장/프로그램 설정을 맞추므로) */ render(); window.scrollTo(0, 0); });
   // 사용법 안내 글: 기본은 접어 둠, 제목 옆 [사용법] 으로 펴기 (04 pageHelpBtns · 이 PC 브라우저에만 기억 'ys-hint' = '1' 펼침)
   let hintOn = false; try { hintOn = localStorage.getItem('ys-hint') === '1'; } catch (e) { }
   document.body.classList.toggle('nohint', !hintOn);
-  const goHome = async () => {   // 왼쪽 위 제목 = 맨 처음 화면 (데이터 폴더 고르기 · 체험 · 예산안만 작성) — 05 gateView, state.gateFull
-    if (state.demo) { if (confirm('체험을 끝내고 처음 화면으로 갈까요? 체험 중 고친 내용은 모두 사라집니다.')) { state.demo = false; location.reload(); } return; }
-    if (state.bgSolo) { ACT.bgSoloExit(); return; }
+  const goHome = async () => {   // 왼쪽 위 제목 = 맨 처음 화면 (데이터 폴더 고르기 · 폴더 없이 품의서) — 05 gateView, state.gateFull
+    if (state.pmSolo) { state.pmSolo = false; render(); return; }
     if (!FS.ready) return;
     closeModal(); dropBlankTx(); clearTimeout(saveTimer); await flush();
     for (let i = 0; i < 100 && (flushing || FS.dirty); i++) { await new Promise(r => setTimeout(r, 100)); if (!flushing && FS.dirty) await flush(); }   // 저장 중이던 것까지 끝내고
@@ -244,46 +172,36 @@ async function init() {
   };
   $('#brandHome').addEventListener('click', goHome);
   $('#brandHome').addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); goHome(); } });
-  $('#navAdmin').addEventListener('click', () => secUnlockDialog());   // 경리 모드: 숨긴 관리자 메뉴 열기 (05 renderTop)
   $('#siteSelect').addEventListener('change', ev => { db.cur = ev.target.value; save(); render(); });
   $('#monthInput').addEventListener('change', ev => { if (ev.target.value) { state.ym = ev.target.value; render(); } });
   const verEl = $('#appVer'); if (verEl) verEl.textContent = 'v' + APP_VERSION;
   $('#prevMonth').onclick = () => { state.ym = ymAdd(state.ym, -1); render(); };
   $('#nextMonth').onclick = () => { state.ym = ymAdd(state.ym, 1); render(); };
-  const todayBtn = $('#todayMonth'); if (todayBtn) todayBtn.onclick = () => { state.ym = todayStr().slice(0, 7); state.homeDay = todayStr(); render(); };   // 이번 달 + 홈 달력은 오늘 선택
+  const todayBtn = $('#todayMonth'); if (todayBtn) todayBtn.onclick = () => { state.ym = todayStr().slice(0, 7); render(); };   // 이번 달
   window.addEventListener('afterprint', () => { $('#printArea').innerHTML = ''; });
   window.addEventListener('beforeunload', ev => { if (FS.dirty || flushing) { flush(); ev.preventDefault(); ev.returnValue = ''; } });
   // 영수증: 파일을 내역 줄 위로 끌어다 놓기
-  view.addEventListener('dragover', ev => { if (!ev.dataTransfer || ![...ev.dataTransfer.types].includes('Files')) return; const tr = ev.target.closest && ev.target.closest('tr[data-txid], tr[data-asid]'); if (tr) { ev.preventDefault(); tr.style.outline = '2px dashed var(--accent)'; } else if (state.tab === 'card' || state.tab === 'cash') ev.preventDefault(); });
-  view.addEventListener('dragleave', ev => { const tr = ev.target.closest && ev.target.closest('tr[data-txid], tr[data-asid]'); if (tr) tr.style.outline = ''; });
+  view.addEventListener('dragover', ev => { if (!ev.dataTransfer || ![...ev.dataTransfer.types].includes('Files')) return; const tr = ev.target.closest && ev.target.closest('tr[data-txid]'); if (tr) { ev.preventDefault(); tr.style.outline = '2px dashed var(--accent)'; } else if (state.tab === 'card') ev.preventDefault(); });
+  view.addEventListener('dragleave', ev => { const tr = ev.target.closest && ev.target.closest('tr[data-txid]'); if (tr) tr.style.outline = ''; });
   view.addEventListener('drop', ev => {
-    const atr = ev.target.closest && ev.target.closest('tr[data-asid]');   // 12c 자산 줄: 증빙 사진
-    if (atr) { ev.preventDefault(); atr.style.outline = ''; state.selAsset = atr.dataset.asid; assetAddPhotos(atr.dataset.asid, ev.dataTransfer.files); return; }
     const tr = ev.target.closest && ev.target.closest('tr[data-txid]');
-    if (!tr) { if ((state.tab === 'card' || state.tab === 'cash') && ev.dataTransfer && ev.dataTransfer.files.length) { ev.preventDefault(); ocrReceipts(state.tab, [...ev.dataTransfer.files]); } return; }
+    if (!tr) { if (state.tab === 'card' && ev.dataTransfer && ev.dataTransfer.files.length) { ev.preventDefault(); ocrReceipts('card', [...ev.dataTransfer.files]); } return; }
     ev.preventDefault(); tr.style.outline = '';
     const t = db.tx.find(x => x.id === tr.dataset.txid); const files = [...ev.dataTransfer.files]; if (t && files.length) addReceipts(t, files);
   });
   // 영수증 붙여넣기 (Ctrl+V): 줄을 클릭해 두면 그 줄에, 아니면 여러 장 자동 인식
-  view.addEventListener('mousedown', ev => { const tr = ev.target.closest && ev.target.closest('tr[data-txid], tr[data-asid]'); state.selTx = tr && tr.dataset.txid || null; state.selAsset = tr && tr.dataset.asid || null; view.querySelectorAll('tr.sel').forEach(x => x.classList.remove('sel')); if (tr) tr.classList.add('sel'); });
+  view.addEventListener('mousedown', ev => { const tr = ev.target.closest && ev.target.closest('tr[data-txid]'); state.selTx = tr && tr.dataset.txid || null; view.querySelectorAll('tr.sel').forEach(x => x.classList.remove('sel')); if (tr) tr.classList.add('sel'); });
   document.addEventListener('paste', async ev => {
     if (!FS.ready || !ev.clipboardData) return;
     const files = [...ev.clipboardData.items].filter(i => i.kind === 'file' && /^image\//.test(i.type)).map(i => i.getAsFile()).filter(Boolean);
     if (!files.length) return;   // 글자 붙여넣기는 그대로
     const modalOpen = !!$('#modalRoot').innerHTML.trim();
-    if (modalOpen && $('#modalRoot #asPhs') && state.assetPhAdd) { ev.preventDefault(); state.assetPhAdd(files); return; }   // 12c 자산 창
-    if (!modalOpen && state.tab === 'asset') {   // 12c 자산 목록: 누른 줄에
-      ev.preventDefault();
-      if (state.selAsset && assetsOf().some(a => a.id === state.selAsset)) assetAddPhotos(state.selAsset, files);
-      else toast('사진을 붙일 자산 줄을 먼저 누르세요 (또는 사진을 줄 위로 끌어다 놓기).');
-      return;
-    }
     if (modalOpen) {
       const t = state.rcModalTx && db.tx.find(x => x.id === state.rcModalTx);
       if (!t || !$('#modalRoot [data-fdel], #modalRoot .mbody')) return;
       ev.preventDefault(); closeModal(); await addReceipts(t, files); viewReceipts(t); return;
     }
-    if (state.tab !== 'card' && state.tab !== 'cash') { toast('영수증 사진은 법인카드·전도금 탭에서 붙여넣으세요.'); return; }
+    if (state.tab !== 'card') { if (state.tab !== 'pumui') toast('영수증 사진은 법인카드 탭에서 붙여넣으세요.'); return; }
     ev.preventDefault();
     const tr = (document.activeElement && document.activeElement.closest && document.activeElement.closest('tr[data-txid]')) || (state.selTx && view.querySelector(`tr[data-txid="${state.selTx}"]`));
     const t = tr && db.tx.find(x => x.id === tr.dataset.txid);
@@ -312,14 +230,6 @@ async function init() {
   }
   render();
   webUpdateWatch();
-
-  if (hp.get('preview')) { // 인쇄 미리보기(점검용): #preview=cash|card|monthly
-    const k = hp.get('preview'), d = todayStr(), no = `${site().docPrefix}-TEST`;
-    const docs = k === 'cash' ? [docCashClaim(state.ym, no, d), docExpense({ date: d, items: [{ label: '전도금 청구', amount: 1234000, note: site().account }] }), docCashList(state.ym)]
-      : k === 'card' ? [docCardSummary(state.ym)] : [docFundClaim(state.ym, no, d)];
-    $('#printArea').innerHTML = docs.join('<hr>'); $('#printArea').style.display = 'block'; $('#printArea').style.padding = '20px'; $('#printArea').style.background = '#fff'; view.style.display = 'none';
-    return;
-  }
 }
 /* ---------- 웹 주소로 열었을 때: 오프라인 캐시 + 새 버전 안내 ----------
    웹에 올리기.bat 이 올릴 때 version.json 에 버전을 적음. 파일로 열면(file://) 아무것도 안 함. */

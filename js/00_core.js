@@ -2,7 +2,7 @@
  * 데이터: 선택한 "데이터 폴더" 안에 현장별 폴더 (A. 기안품의 / B. 자금관련/YY년 MM월 서류철 …) 에 저장
  */
 'use strict';
-const APP_VERSION = '2026.11.27-4';   // 배포 만들기.bat 이 만들 때 날짜로 바꿈
+const APP_VERSION = '2026.12.10';   // 배포 만들기.bat 이 만들 때 날짜로 바꿈
 
 /* ================= 기본 상수 ================= */
 const CATS = [
@@ -25,7 +25,6 @@ const CAT_ALIAS = {
   '주차료': '통행료외', '교통비': '여비교통비', '출장비': '여비교통비', '소모품': '소모품비', '수수료': '지급수수료',
   '광고비': '광고홍보비', '홍보비': '광고홍보비', '복리후생비': '복리기타', '차량유지비': '유류비',
 };
-const MONTHLY_SUBJECTS = ['임차료', '통신비', '복리후생비', '차량유지비', '광고홍보비', '소모품비', '지급수수료', '수도광열비', '건물관리비', '기타'];
 const KEYWORD_CAT = [
   [/주유|오일|에너지|충전소|칼텍스|S-?OIL|현대오일/i, '유류비'],
   [/주차|파킹|하이패스|도로공사|고속도로|영업소|톨게이트|대교/i, '통행료외'],
@@ -34,7 +33,6 @@ const KEYWORD_CAT = [
   [/철도|코레일|에스알|SRT|KTX|버스|택시|카카오T|티머니|공항철도/i, '여비교통비'],
   [/우체국|우정사업|KT|SKT|LG\s?U|통신/i, '통신비'],
 ];
-const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
 const STORE_KEY = 'gyeongri_db_v1';
 
 /* ================= 유틸 ================= */
@@ -42,7 +40,6 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const fmt = n => { const v = Math.round(Number(n) || 0); return v.toLocaleString('ko-KR'); };
 const fmt0 = n => (Math.round(Number(n) || 0) === 0 ? '' : fmt(n));
 const dashN = n => (Math.round(Number(n) || 0) ? fmt(n) : '-');   // 금액 칸: 0 이면 '-' (인쇄 양식 공통)
-const fmtQty = n => { const v = Math.round((Number(n) || 0) * 100) / 100; return v ? v.toLocaleString('ko-KR', { maximumFractionDigits: 2 }) : ''; };   // 일수·시간: 0.5 단위를 반올림하지 않음 (7.5 → "7.5")
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const toNum = v => { if (typeof v === 'number') return isFinite(v) ? v : 0; const n = parseFloat(String(v ?? '').replace(/[,\s원₩]/g, '')); return isNaN(n) ? 0 : n; };
 const pad2 = n => String(n).padStart(2, '0');
@@ -52,7 +49,6 @@ const ymAdd = (ym, k) => { let [y, m] = ym.split('-').map(Number); m += k; while
 const daysIn = ym => { const [y, m] = ym.split('-').map(Number); return new Date(y, m, 0).getDate(); };
 const monthNo = ym => Number(ym.split('-')[1]);
 const ymLabel = ym => `${ym.split('-')[0]}년 ${monthNo(ym)}월`;
-const weekday = (ym, d) => { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, d).getDay(); };
 const nest = (o, ...keys) => { for (const k of keys) { if (!o[k] || typeof o[k] !== 'object') o[k] = {}; o = o[k]; } return o; };
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
 
@@ -318,11 +314,6 @@ function applyMemoRule(t, rules) {   // 비어 있는 세목·사용내역만 �
 function parseRateRules(txt) {
   return [...String(txt || '').matchAll(/([^\d,\n:=-][^\d\n:=]*?)\s*[:=]?\s*(-?\d[\d,]*)/g)].map(m => ({ key: m[1].replace(/^[\s,]+|[\s,]+$/g, ''), rate: Number(m[2].replace(/,/g, '')) })).filter(x => x.key);
 }
-function mealRateFor(team, rules) {
-  const t = normLabel(team); if (!t) return null;
-  const r = rules.find(x => t.includes(normLabel(x.key)));
-  return r ? r.rate : null;
-}
 
 /* 식대 1인 한도 (경영지원 기준: 기획·경리 9천, 상담사·아르바이트 7천) — 구분 이름에 글자가 들어 있으면 적용 */
 const DEFAULT_MEAL_LIMITS = '기획 9000, 경리 9000, 상담 7000, TM 7000, 아르바이트 7000, 알바 7000, 홍보 7000';
@@ -387,8 +378,7 @@ function parseMeal(memo, names) {
   return { kind, count: Math.max(count, 1), matched: [...new Set(matched)], unknown };
 }
 
-/* ================= 공휴일 · 자금집행일 =================
- * 자금집행일: 인건비 10일 → 휴일이면 그 전 영업일 / 월결제 25일 → 휴일이면 그 다음 영업일 (fundDay)
+/* ================= 공휴일 (달력 칸 빨간 글씨 · 04 기간 고르기) =================
  * 공휴일 = 고정 공휴일 + 설날·추석·부처님오신날(음력, 해마다 표) + 선거일·임시공휴일 + 대체공휴일(규칙으로 계산)
  * 표에 없는 해나 새 임시공휴일은 이 표(HOLI_LUNAR 등)에 직접 추가 */
 const HOLI_FIXED = [['01-01', '신정'], ['03-01', '삼일절'], ['05-05', '어린이날'], ['06-06', '현충일'], ['08-15', '광복절'], ['10-03', '개천절'], ['10-09', '한글날'], ['12-25', '성탄절']];
@@ -425,120 +415,8 @@ function holidaysOf(y) {   // { 'YYYY-MM-DD': 이름 }
   return (holiCache[y] = h);
 }
 const holidayName = ds => holidaysOf(+ds.slice(0, 4))[ds] || '';   // (예전 설정 "추가 휴일"은 없앰 — 공휴일 표만 사용)
-const isOffDay = (d, st) => d.getDay() === 0 || d.getDay() === 6 || !!holidayName(ymdOf(d), st);
-// 그 달 day일 → 휴일이면 dir(-1: 전 영업일, +1: 다음 영업일)로 옮긴 날
-function fundDay(ym, day, dir, st) {
-  const [y, m] = ym.split('-').map(Number), d = new Date(y, m - 1, Math.min(day, daysIn(ym)));
-  for (let k = 0; k < 15 && isOffDay(d, st); k++) d.setDate(d.getDate() + dir);
-  return d;
-}
-const payFundDay = (ym, st) => fundDay(ym, st.payrollDay, -1, st);   // 자금집행일 ① (ym 달 10일 기준 · 인건비 등, 휴일이면 앞으로)
-const monthlyFundDay = (ym, st) => fundDay(ym, st.monthlyPay, 1, st);   // 자금집행일 ② (ym 달 25일 기준 · 월결제 등, 휴일이면 뒤로)
-const mdw = d => `${d.getMonth() + 1}/${d.getDate()}(${'일월화수목금토'[d.getDay()]})`;
 
-/* ================= 일정 ================= */
-function buildTasks(today, settings) {
-  const T = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}`;
-  const P = ymAdd(T, -1);
-  const due = (ym, day) => { const [y, m] = ym.split('-').map(Number); return new Date(y, m - 1, Math.min(day, daysIn(ym))); };
-  const st = settings, payD = payFundDay(T, st), monD = monthlyFundDay(T, st);
-  const moved = (d, day, why) => (d.getDate() !== day ? ` (${day}일이 휴일 → ${why})` : '');
-  return [
-    { key: 'cash', ym: P, tab: 'cash', title: `${monthNo(P)}월 전도금 정산`, desc: `${monthNo(P)}월 1일~말일 전도금 사용분 정산 · 잔액이 적거나 마이너스면 전도금 신청`, due: due(T, st.settleDay) },
-    { key: 'meal', ym: P, tab: 'meal', title: `${monthNo(P)}월 식대·출근부 정산`, desc: `${monthNo(P)}월 1일~말일 식대 · 출근부 정리 → 인건비 반영`, due: due(T, st.settleDay) },
-    { key: 'payClose', ym: P, tab: 'pay', title: `${monthNo(P)}월분 인건비 자료 마감`, desc: `출근부·식대·사진대체 확정 → 경영지원 송부 (${mdw(payD)} 자금집행)`, due: due(T, st.payrollClose || 2) },
-    { key: 'payroll', ym: P, tab: 'pay', title: `자금집행일 (${monthNo(P)}월분 인건비 등)`, desc: `${mdw(payD)} 자금집행${moved(payD, st.payrollDay, '전 영업일')} — 인건비 등 결재된 지출 집행`, due: payD },
-    { key: 'card', ym: P, tab: 'card', title: `${monthNo(P)}월 법인카드 정산`, desc: '카드사 내역 불러오기 · 세목 분류 · 집계표', due: due(T, st.settleDay) },
-    { key: 'monthlyClose', ym: T, tab: 'monthly', title: `${monthNo(T)}월 월결제 마감`, desc: `${st.monthlyClose}일 전까지 거래처 금액 확정`, due: due(T, st.monthlyClose) },
-    { key: 'monthlyPay', ym: T, tab: 'monthly', title: `자금집행일 (${monthNo(T)}월 월결제 등)`, desc: `${mdw(monD)} 자금집행${moved(monD, st.monthlyPay, '다음 영업일')} — 월결제 등 결재된 지출 집행 · 자금청구서/지출결의서`, due: monD },
-    ...([1, 4, 7, 10].includes(monthNo(T)) ? [{ key: 'vat', ym: T, tab: 'card', title: `부가세 신고 달 (${monthNo(T)}월)`, desc: '카드 영수증·승인내역 빨리 제출 · 세금계산서 취소·마이너스 발행은 본사에 먼저 문의', due: due(T, Math.min(st.settleDay, 5)) }] : []),
-  ].map(t => ({ ...t, dday: Math.round((new Date(t.due.getFullYear(), t.due.getMonth(), t.due.getDate()) - new Date(today.getFullYear(), today.getMonth(), today.getDate())) / 86400000) }));
-}
-
-/* ================= 인건비 계산 ================= */
-const PAY_TYPES = ['일급', '월급', '제외'];
-const TAX_TYPES = { '3.3': '사업소득 3.3%', 'daily': '일용근로소득', 'vat': '부가세 10% 별도', 'none': '공제 없음' };
-/* 원천세 설정 (db.settings.tax · 세무 담당 확인 전 기본값) — minOn: 소액부징수(소득세 1,000원 미만 → 0, 월 합계 기준)
- * 일용근로: 하루 (일급 + 그날 연장 − 공제액 dDed) × 세율 dRate% × (1 − 세액공제 dCredit%), 10원 미만 절사 · 식대는 비과세로 뺌 · 인센티브는 공제 없이 금액 × 세율 × (1 − 세액공제) */
-const TAX_DEF = { minOn: true, dDed: 150000, dRate: 6, dCredit: 55 };
-const taxOpt = t => { const o = { ...TAX_DEF }; Object.keys(TAX_DEF).forEach(k => { const v = (t || {})[k]; if (v !== undefined && v !== '' && v !== null) o[k] = k === 'minOn' ? !!v : toNum(v); }); return o; };
-const floor10 = v => Math.floor(Math.round(v * 100) / 100 / 10) * 10;   // 10원 미만 절사 (0.1+0.2 같은 소수 오차 방지)
-function dailyTax(amt, o, noDed) {   // 일용근로 하루(또는 인센티브) 소득세·지방소득세
-  const tax = floor10(Math.max(0, amt - (noDed ? 0 : o.dDed)) * o.dRate / 100 * (1 - o.dCredit / 100));
-  return { tax, local: floor10(tax * 0.1) };
-}
-const PL_GROUPS = ['유성 정직원', '기획계약직', '경리', '상담사/TM', '도우미/경호', '아르바이트/홍보단/미화'];
-const PAY_FIELDS = ['company', 'payType', 'rate', 'otRate', 'mealRate', 'taxType', 'payer', 'plGroup'];
-function guessPlGroup(team) {
-  const t = String(team || '');
-  if (/경리/.test(t)) return '경리';
-  if (/상담|TM/i.test(t)) return '상담사/TM';
-  if (/도우미|경호|인포|큐레이터/.test(t)) return '도우미/경호';
-  if (/알바|아르바이트|홍보|미화|프로모션/.test(t)) return '아르바이트/홍보단/미화';
-  return '기획계약직';
-}
-/* 달 중간 단가 변경: rec.chg = { day, payType, rate } → 1일~(day-1)일은 rec.payType·rate, day일~말일은 chg 값으로 나눠 계산
- * 일급 부분 = 그 기간 출근일 × 일급, 월급 부분 = 월급 × 그 기간 일수 / 그 달 일수 (달력 일수 기준) */
-const payChg = (rec, dim) => { const c = rec && rec.chg; return c && toNum(c.day) >= 2 && toNum(c.day) <= dim && ['일급', '월급'].includes(c.payType) ? c : null; };
-/* rec: 월별 인건비 기록, dim: 그 달 일수, attDays: 출근부 출근일수, attSplit: 변경일 앞·뒤 출근일수 { before, after } (단가 변경이 있을 때)
- * ext: { tax: db.settings.tax, days: [{ v(출근 1·0.5), ot(그날 연장시간) }] — 일용근로 하루씩 계산용 } */
-function payCalc(rec, dim, attDays, autoOt, attSplit, ext = {}) {
-  const workDays = rec.workDays === null || rec.workDays === undefined || rec.workDays === '' ? attDays : toNum(rec.workDays);
-  const prorate = rec.prorate === null || rec.prorate === undefined || rec.prorate === '' ? dim : toNum(rec.prorate);
-  let base = 0, split = null;
-  const chg = ['일급', '월급', '정직원(손익만)'].includes(rec.payType) ? payChg(rec, dim) : null;
-  if (chg) {   // 변경 있는 달: 출근부 날짜로 나눔 (근무일수·일할일수 칸은 쓰지 않음)
-    const d = toNum(chg.day), sp = attSplit || { before: 0, after: attDays };
-    const part = (type, rate, len, att) => ({ type, rate: toNum(rate), days: type === '일급' ? att : len, base: type === '일급' ? toNum(rate) * att : Math.round(toNum(rate) * len / dim) });
-    split = { day: d, a: part(rec.payType === '일급' ? '일급' : '월급', rec.rate, d - 1, sp.before), b: part(chg.payType, chg.rate, dim - d + 1, sp.after) };
-    base = split.a.base + split.b.base;
-  }
-  else if (rec.payType === '일급') base = toNum(rec.rate) * workDays;
-  else if (rec.payType === '월급' || rec.payType === '정직원(손익만)') base = Math.round(toNum(rec.rate) * prorate / dim);
-  const otHours = rec.otHours === null || rec.otHours === undefined || rec.otHours === '' ? (autoOt || 0) : toNum(rec.otHours);
-  const ot = Math.round(toNum(rec.otRate) * otHours);
-  const pay = base + ot;
-  const mealDays = rec.mealDays === null || rec.mealDays === undefined || rec.mealDays === '' ? (toNum(rec.mealRate) < 0 ? workDays : 0) : toNum(rec.mealDays);
-  const meal = toNum(rec.mealRate) * mealDays;
-  const gross = pay + meal + toNum(rec.incentive);
-  let tax = 0, local = 0, net = gross, small = false;
-  const T = taxOpt(ext.tax);
-  if (rec.taxType === '3.3') { tax = Math.floor(gross * 0.03 / 10) * 10; local = Math.floor(tax * 0.1 / 10) * 10; }
-  else if (rec.taxType === 'daily') ({ tax, local } = payDailyTax(rec, { workDays, base, ot, pay, chg, days: ext.days }, T));
-  else if (rec.taxType === 'vat') { tax = Math.round(gross / 10); net = gross + tax; }
-  if (rec.taxType === '3.3' || rec.taxType === 'daily') {
-    if (T.minOn && tax > 0 && tax < 1000) { tax = 0; local = 0; small = true; }   // 소액부징수 (월 합계 소득세)
-    net = gross - tax - local;
-  }
-  return { workDays, prorate, otHours, mealDays, base, ot, pay, meal, gross, tax, local, net, split, small };
-}
-/* 일용근로 원천세: 일급이고 출근부대로 계산한 달 = 출근한 날마다 (일급 × 출근값 + 그날 연장수당)
- * 그 밖(월급 · 근무일수를 직접 넣음 · 달 중간 단가 변경) = 급여계 ÷ 근무일수 를 하루치로 똑같이 · 연장시간을 직접 넣었으면 연장수당은 출근일에 똑같이 나눔 */
-function payDailyTax(rec, x, T) {
-  let tax = 0, local = 0;
-  const add = r => { tax += r.tax; local += r.local; };
-  const days = (x.days || []).filter(d => toNum(d.v) > 0 || toNum(d.ot) > 0);
-  const byAtt = rec.payType === '일급' && !x.chg && (rec.workDays === null || rec.workDays === undefined || rec.workDays === '') && days.length;
-  if (byAtt) {
-    const otMan = !(rec.otHours === null || rec.otHours === undefined || rec.otHours === '');
-    days.forEach(d => add(dailyTax(toNum(rec.rate) * toNum(d.v) + (otMan ? x.ot / days.length : toNum(rec.otRate) * toNum(d.ot)), T)));
-  } else if (x.pay > 0) {
-    const n = Math.max(1, Math.ceil(toNum(x.workDays)));   // 0.5일도 하루
-    for (let i = 0; i < n; i++) add(dailyTax(x.pay / n, T));
-  }
-  if (toNum(rec.incentive) > 0) add(dailyTax(toNum(rec.incentive), T, true));
-  return { tax, local };
-}
-
-/* ================= 차수형 (조직 지급 품의 14b · 분양대행수수료 청구 12d 공통) =================
- * records = 다른 차수들 [{ r(차수), src(어디서), units: [{ key(동호수), amt }] }] → 이미 지급·청구한 세대 (중복 경고 · 전회·누계) */
-const unitKey = v => String(v || '').replace(/\s/g, '');
-const RND_TOT = /^(계|소계|부가세|합계|합\s*계|총계|VAT)$/;
-/* 붙여넣은 세대 목록 (엑셀 복사, 탭 구분) → [{ dong, type, date, … }]. 머리글 줄이 있으면 열 이름으로, 없으면 아래 순서 */
-const UNIT_FIELDS = [['dong', /동\s*호|호수/], ['type', /타입|평형/], ['date', /계약\s*일/], ['buyer', /계약자|고객|성명/], ['chief', /총괄/], ['hq', /본부/], ['team', /팀/],
-  ['agent', /담당|판매자|직원/], ['paid2', /2차|입금/], ['status', /상태|해지|보류/], ['memo', /비고|사유|메모/], ['done', /완납/]];
-const unitDate = (v, refYm) => { const x = parseDateCell(String(v || '').trim(), refYm); return x ? x.date : ''; };   // refYm = 지급 기간 시작 달 (연도 없는 "1/31" → 그 해)
-/* 엑셀에서 복사한 글(탭·줄) → 칸 배열. 칸 안 줄바꿈(Alt+Enter)이 있으면 엑셀이 "…" 로 감싸 줌 ("" = 따옴표) — 15 품의서 표 붙여넣기도 같이 씀 */
+/* 엑셀에서 복사한 글(탭·줄) → 칸 배열. 칸 안 줄바꿈(Alt+Enter)이 있으면 엑셀이 "…" 로 감싸 줌 ("" = 따옴표) — 14 품의서 세부내역 붙여넣기 */
 function tsvGrid(text) {
   const s = String(text || '').replace(/\r\n?/g, '\n'), rows = [[]]; let v = '', q = false, start = true;
   for (let i = 0; i < s.length; i++) {
@@ -553,167 +431,6 @@ function tsvGrid(text) {
   while (out.length && out[out.length - 1].every(x => !x)) out.pop();
   return out;
 }
-function rndParseUnits(text, refYm) {
-  const lines = tsvGrid(text).map(c => c.map(x => x.replace(/\n/g, ' '))).filter(c => c.some(Boolean));
-  if (!lines.length) return [];
-  let map = UNIT_FIELDS.map(f => f[0]);
-  const isHead = h => h && !/^[\d\s,.\-\/:]+$/.test(h) && !/^\d+-\d+/.test(h);   // 날짜·숫자·동호수(101-1203) 칸은 머리글 아님
-  const dataLike = row => row.some(h => /^\d+-\d+$/.test(h) || parseDateCell(h));
-  if (!dataLike(lines[0]) && lines[0].filter(h => isHead(h) && UNIT_FIELDS.some(f => f[1].test(h))).length >= 2) {
-    let head = lines.shift();
-    // 두 줄 머리글 (회사 판매내역 시트: "판매자" 아래 총괄·본부·팀·담당자, "2차계약금" 아래 입금일) → 열마다 위·아래 이름을 이어 붙임
-    if (lines.length && !dataLike(lines[0]) && lines[0].some(Boolean) && lines[0].every(h => !h || isHead(h))) { const h2 = lines.shift(); head = head.map((h, j) => [h, h2[j]].filter(Boolean).join(' ')).concat(h2.slice(head.length)); }
-    const used = new Set(); map = head.map(h => { const f = isHead(h) && UNIT_FIELDS.find(x => !used.has(x[0]) && x[1].test(h)); if (f) used.add(f[0]); return f ? f[0] : null; });
-  }
-  return lines.map(cells => {
-    const o = {}; map.forEach((k, j) => { if (k && cells[j]) o[k] = cells[j]; });
-    ['date', 'paid2', 'done'].forEach(k => { if (o[k]) o[k] = unitDate(o[k], refYm) || o[k]; });
-    const st = `${o.status || ''} ${o.memo || ''}`;
-    o.status = /해지|취소/.test(st) ? '해지' : /보류/.test(st) ? '보류' : '';
-    return o;
-  }).filter(o => unitKey(o.dong) && !RND_TOT.test(o.dong));
-}
-function rndPaidMap(records) {   // 동호수 → { r, amt, src }
-  const m = new Map();
-  (records || []).forEach(p => (p.units || []).forEach(x => m.set(x.key, { r: toNum(p.r), amt: x.amt, src: p.src })));
-  return m;
-}
-function rndUnits(units, paid) {   // 붙여넣은 세대 → 이번 대상(pay) · 보류(hold) · 이미 다른 차수에 있음(dup, 뺌) · 해지는 뺌
-  const all = (units || []).filter(u => u.status !== '해지');
-  const dup = all.filter(u => paid.has(unitKey(u.dong))), rest = all.filter(u => !paid.has(unitKey(u.dong)));
-  return { all, dup, pay: rest.filter(u => u.status !== '보류'), hold: rest.filter(u => u.status === '보류') };
-}
-function rndPeriod(ym, half) {   // 반달: 1 = 1~15일 · 2 = 16~말일
-  const last = new Date(+ym.slice(0, 4), monthNo(ym), 0).getDate();
-  return +half === 1 ? { from: `${ym}-01`, to: `${ym}-15` } : { from: `${ym}-16`, to: `${ym}-${pad2(last)}` };
-}
-const rndAddDay = (d, n) => { const x = new Date(`${d}T00:00:00Z`); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
-function rndHalfOf(from) {   // 시작일이 1일 → 15일까지 · 16일 → 말일까지 (15일·말일 마감)
-  const ym = from.slice(0, 7), d = +from.slice(8, 10);
-  return d === 1 ? rndPeriod(ym, 1) : d === 16 ? rndPeriod(ym, 2) : null;
-}
-// 다음 차수 기간: 지난 차수(last = { from, to }) 다음 날부터 · 없으면 오늘 기준 (1~5일 = 지난달 16~말일 · 6~20일 = 이번 달 1~15일 · 21일~ = 이번 달 16~말일)
-function rndNextPeriod(last, today = todayStr()) {
-  if (last && /^\d{4}-\d{2}-\d{2}$/.test(last.to || '')) {
-    const from = rndAddDay(last.to, 1), h = rndHalfOf(from);
-    if (h) return h;
-    const len = Math.round((new Date(last.to) - new Date(last.from)) / 864e5) || 0;
-    return { from, to: rndAddDay(from, Math.max(0, len)) };
-  }
-  const d = +today.slice(8, 10), ym = today.slice(0, 7);
-  return d <= 5 ? rndPeriod(ymAdd(ym, -1), 2) : rndPeriod(ym, d <= 20 ? 1 : 2);
-}
-/* 분양대행수수료 청구 (12d): 줄 = 항목 + 청구 기준. 유보금 = (공급가 + 부가세) × 유보율, 원 단위 반올림 */
-const feeRet = (amt, rate) => Math.round((toNum(amt) + Math.round(toNum(amt) * 0.1)) * toNum(rate) / 100);
-const feeKey = l => `${l.item || ''}|${l.basis || ''}`;
-const feeRate = l => (String(l.rate ?? '').trim() !== '' ? toNum(l.rate) : Math.round(toNum(l.base) * toNum(l.pct) / 100));   // 세대당 = 직접 입력 또는 기본 수수료 × 비율
-/* f = 이번 차수 { round, lines, raw(기준별 붙여넣은 글), adj(수동 보정), retainRate } · others = 다른 차수 fee 기록들 (저장된 줄의 n·amt·ret·keys 를 그대로 씀 — 다시 계산하지 않음)
- * 전회 = 앞 차수 금회 합 + (앞 차수와 이번 차수의) 수동 보정 · 누계 = 전회 + 금회 */
-function feeCalc(f, others) {
-  const rr = toNum(f.retainRate), round = toNum(f.round);
-  const prevF = (others || []).filter(o => toNum(o.round) < round);
-  const adjAll = [...prevF.flatMap(o => o.adj || []), ...(f.adj || [])];
-  const unitsOf = {}; Object.entries(f.raw || {}).forEach(([b, t]) => { unitsOf[b] = rndParseUnits(t); });
-  const lines = (f.lines || []).filter(l => l.item || l.basis).map(l => {
-    const key = feeKey(l), rate = feeRate(l);
-    const recs = (others || []).map(o => { const x = (o.lines || []).find(y => feeKey(y) === key); return x ? { r: o.round, src: `${o.round}차`, units: (x.keys || []).map(k => ({ key: k, amt: x.rate })) } : null; }).filter(Boolean);
-    const paid = rndPaidMap(recs), u = rndUnits(unitsOf[l.basis] || [], paid);
-    const amt = u.pay.length * rate;
-    const cur = { n: u.pay.length, amt, ret: l.retain ? feeRet(amt, rr) : 0 };
-    const pl = prevF.map(o => (o.lines || []).find(y => feeKey(y) === key)).filter(Boolean), pa = adjAll.filter(a => a.key === key);
-    const adjRet = a => (String(a.ret ?? '').trim() !== '' ? toNum(a.ret) : l.retain ? feeRet(a.amt, rr) : 0);
-    const prev = { n: sum(pl, x => x.n) + sum(pa, a => a.n), amt: sum(pl, x => x.amt) + sum(pa, a => a.amt), ret: sum(pl, x => x.ret) + sum(pa, adjRet) };
-    return { ...l, rateIn: l.rate, key, rate, cur, prev, cum: { n: prev.n + cur.n, amt: prev.amt + cur.amt, ret: prev.ret + cur.ret }, pay: u.pay, hold: u.hold, dup: u.dup, paid, keys: u.pay.map(x => unitKey(x.dong)) };
-  });
-  const tot = w => { const amt = sum(lines, l => l[w].amt), vat = Math.round(amt * 0.1), ret = sum(lines, l => l[w].ret); return { amt, vat, total: amt + vat, ret, expect: amt + vat - ret }; };
-  // 전회 기간 = 첫 차수(또는 보정) 시작일 ~ 지난 차수(또는 보정) 종료일
-  const ds = [...prevF.map(o => ({ from: o.from, to: o.to })), ...adjAll.map(a => ({ from: a.from, to: a.to }))];
-  const fr = ds.map(d => d.from).filter(Boolean).sort(), to = ds.map(d => d.to).filter(Boolean).sort();
-  const bases = [...new Set(lines.map(l => l.basis))].map(b => { const ls = lines.filter(l => l.basis === b); return { basis: b, cur: Math.max(0, ...ls.map(l => l.cur.n)), prev: Math.max(0, ...ls.map(l => l.prev.n)), units: unitsOf[b] || [] }; });
-  return { lines, cur: tot('cur'), prev: tot('prev'), cum: tot('cum'), pp: { from: fr[0] || '', to: to[to.length - 1] || '' }, bases, rr };
-}
 
-/* ================= 근태기록(얼굴인식 출근) 파싱 ================= */
-const ROLE_WORDS = /(상담사|상담|도우미|큐레이터|스탭|스태프|운전자|아르바이트|알바|경호|미화|TM)/g;
-function cleanPersonName(s) {
-  return String(s || '').normalize('NFKC').replace(/\(.*?\)/g, ' ').replace(ROLE_WORDS, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean).sort((a, b) => b.length - a.length)[0] || '';
-}
-function parseHours(v) {
-  const s = String(v ?? '').trim(); if (!s) return 0;
-  const m = s.match(/^(\d{1,2}):(\d{2})/); if (m) return Number(m[1]) + Number(m[2]) / 60;
-  const n = parseFloat(s); return isNaN(n) ? 0 : n;
-}
-/* 반환: [{date, name, rawName, id, dept, inT, outT, ot, note}] */
-/* 출근부 표 엑셀: [구분][직책][성명][1][2]…[31][계] 형태 → 사람별 날짜 값 */
-function parseAttGrid(aoa) {
-  const rows = (aoa || []).map(r => (r || []));
-  for (let h = 0; h < Math.min(rows.length, 15); h++) {
-    const labels = rows[h].map(normLabel);
-    const nameCol = labels.findIndex(l => l === '성명' || l === '이름');
-    if (nameCol < 0) continue;
-    const dayCol = {};
-    labels.forEach((l, c) => { if (c > nameCol && /^\d{1,2}$/.test(l) && +l >= 1 && +l <= 31 && dayCol[+l] === undefined) dayCol[+l] = c; });
-    if (Object.keys(dayCol).length < 28) continue;
-    const teamCol = labels.findIndex((l, c) => c < nameCol && /^(구분|팀|부서|소속)$/.test(l));
-    const titleCol = labels.findIndex((l, c) => c < nameCol && /^(직책|직급|직위)$/.test(l));
-    const people = []; let team = '';
-    for (let r = h + 1; r < rows.length; r++) {
-      const row = rows[r];
-      const name = String(row[nameCol] ?? '').normalize('NFKC').trim();
-      if (teamCol >= 0 && String(row[teamCol] ?? '').trim()) team = String(row[teamCol]).trim();
-      if (!name || /^(합계|계|소계|총계|인원)$/.test(name.replace(/\s/g, '')) || /^\d+$/.test(name)) continue;
-      if (/합계|소계/.test(String(row[teamCol >= 0 ? teamCol : 0] ?? '')) && !name) continue;
-      let title = titleCol >= 0 ? String(row[titleCol] ?? '').trim() : '';
-      if (!title && nameCol - 1 >= 0 && nameCol - 1 !== teamCol) { const t = String(row[nameCol - 1] ?? '').trim(); if (/^[가-힣]{1,4}$/.test(t) && !/합계/.test(t)) title = t; }
-      const days = {};
-      Object.entries(dayCol).forEach(([d, c]) => {
-        let v = row[c]; v = v === null || v === undefined ? '' : String(v).trim();
-        if (v === '' || v === '0') return;
-        if (/^1(\.0+)?$/.test(v)) v = '1';
-        days[d] = v;
-      });
-      people.push({ team, title, name: cleanPersonName(name) || name, days });
-    }
-    // 몇 월 출근부인지: 제목의 "10월" 또는 머리글 근처 날짜
-    let ym = '', mm = 0;
-    for (let r = 0; r <= h + 1 && r < rows.length; r++) for (const v of rows[r]) {
-      const t = String(v ?? '');
-      const d = t.match(/^(20\d{2})-(\d{2})-\d{2}/); if (d && !ym) ym = `${d[1]}-${d[2]}`;
-      const m = t.match(/(\d{1,2})\s*월\s*(기획|출근|근태|근무)?/); if (m && !mm && /출근|근태|근무/.test(t)) mm = +m[1];
-    }
-    return { ok: people.length > 0, people, ym, month: mm, dayCount: Object.keys(dayCol).length };
-  }
-  return { ok: false };
-}
-function parseAttendanceSheet(aoa) {
-  let h = -1, c = {};
-  for (let r = 0; r < Math.min(aoa.length, 20); r++) {
-    const l = (aoa[r] || []).map(normLabel);
-    if (l.includes('일자') && l.includes('성명') && (l.includes('출근') || l.includes('출근시간'))) {
-      h = r;
-      const f = (...names) => { for (const n of names) { const i = l.indexOf(n); if (i >= 0) return i; } return -1; };
-      c = { date: f('일자', '날짜'), name: f('성명', '이름'), id: f('아이디', 'ID', '사번'), dept: f('부서', '소속'), inT: f('출근', '출근시간'), outT: f('퇴근', '퇴근시간'), ot: f('연장', '연장근무'), note: f('비고', '근태일정', '구분') };
-      break;
-    }
-  }
-  if (h < 0) return { ok: false, error: '머리글(일자/성명/출근)을 찾지 못했습니다.' };
-  const out = [];
-  for (let r = h + 1; r < aoa.length; r++) {
-    const row = aoa[r] || []; const get = i => (i >= 0 ? String(row[i] ?? '').trim() : '');
-    const d = parseDateCell(row[c.date]); const raw = get(c.name);
-    if (!d || !raw) continue;
-    const notes = [get(c.note)].concat(c.note >= 0 ? [] : []).filter(Boolean);
-    const extraNote = (row.slice(c.note + 1) || []).map(x => String(x ?? '').trim()).filter(Boolean);
-    out.push({ date: d.date, rawName: raw, name: cleanPersonName(raw), id: get(c.id), dept: get(c.dept).replace(/^-$/, ''), inT: get(c.inT), outT: get(c.outT), ot: parseHours(get(c.ot)), note: notes.concat(extraNote).join(' ') });
-  }
-  return { ok: true, rows: out };
-}
-
-/* 출근부 칸 값 → 출근 일수 (1, 0.5 … · 사진대체 · 체크누락 = 1) */
-const ATT_PHOTO = '사진대체', ATT_MISS = '체크누락', ATT_LATE = '지각';   // 지각 = 출근으로 셈 (근태기록 시각이 없을 때 손으로 표시)
-function attValue(v) { const s = String(v ?? '').trim(); if (/^\d+(\.\d+)?$/.test(s)) return Number(s); return s === ATT_PHOTO || s === ATT_MISS || s === ATT_LATE ? 1 : 0; }
-
-/* ================= 노드 테스트용 내보내기 ================= */
-if (typeof module !== 'undefined') {
-  module.exports = { stripBizNo, memoRuleWarnings,attValue, parseDateCell, parseCardSheet, detectColumns, parseMeal, splitTop, numKor, guessCat, merchantKey, cleanMerchant, normCat, buildTasks, ymAdd, payCalc, guessPlGroup, parseAttendanceSheet, cleanPersonName, parseReceiptText, receiptScore, cardYm, labelYm, parseAttGrid, parseMemoRules, applyMemoRule, mealRateFor, parseRateRules, taxOpt, tsvGrid, rndParseUnits, rndPaidMap, rndUnits, rndNextPeriod, feeCalc, feeRet };
-}
+/* node 에서 계산·파싱만 시험할 때 */
+if (typeof module !== 'undefined') module.exports = { parseCardSheet, detectColumns, parseDateCell, parseMemoRules, applyMemoRule, memoRuleWarnings, guessCat, merchantKey, cleanMerchant, normCat, cardYm, labelYm, ymAdd, parseReceiptText, receiptScore, parseMeal, splitTop, stripBizNo, numKor, tsvGrid, holidaysOf, holidayName };

@@ -5,8 +5,23 @@
 
 /* ================= 회사 양식 엑셀 (색·테두리·병합·로고) =================
  * 인쇄 양식(html)을 화면 밖에 그려서 칸마다 위치·색·테두리·글자를 재고 → 같은 모양의 엑셀 시트로.
- * 무료 SheetJS 는 서식을 못 써서, 빈 통합문서만 SheetJS 로 만들고 시트·서식(styles.xml)·그림은 XML 을 직접 씀 (15 xz 도구).
+ * 무료 SheetJS 는 서식을 못 써서, 빈 통합문서만 SheetJS 로 만들고 시트·서식(styles.xml)·그림은 XML 을 직접 씀 (아래 xz 도구).
  * 시트 = [이름, html]. 인쇄 양식이 없는 표는 xtHtml() 로 회사 표 모양(회색 머리글·테두리·소계 색) html 을 만들어 같은 길로. */
+const xz = {   // xlsx(zip) 안의 파일 읽고 쓰기
+  open: bytes => XLSX.CFB.read(bytes, { type: 'array' }),
+  get: (z, path) => { const i = z.FullPaths.findIndex(p => p.replace(/^Root Entry\//, '').replace(/^\//, '') === path); return i < 0 ? null : z.FileIndex[i]; },
+  text: e => new TextDecoder().decode(e.content),
+  put: (e, t) => { e.content = new TextEncoder().encode(t); e.size = e.content.length; },
+  save: z => new Uint8Array(XLSX.CFB.write(z, { fileType: 'zip', type: 'array', compression: true })),
+};
+function xzSheetPath(z, name) {   // 시트 이름 → xl/worksheets/sheetN.xml
+  const wb = xz.text(xz.get(z, 'xl/workbook.xml')), rels = xz.text(xz.get(z, 'xl/_rels/workbook.xml.rels'));
+  const sheets = [...wb.matchAll(/<sheet [^>]*name="([^"]*)"[^>]*r:id="([^"]+)"[^>]*\/>/g)].map(m => ({ name: m[1], rid: m[2] }));
+  const sh = sheets.find(x => x.name.replace(/\s/g, '') === String(name).replace(/\s/g, '')) || sheets[0];
+  const tgt = (rels.match(new RegExp(`<Relationship [^>]*Id="${sh.rid}"[^>]*Target="([^"]+)"`)) || rels.match(new RegExp(`<Relationship [^>]*Target="([^"]+)"[^>]*Id="${sh.rid}"`)) || [])[1];
+  return 'xl/' + String(tgt || 'worksheets/sheet1.xml').replace(/^\/?xl\//, '').replace(/^\//, '');
+}
+const xmlEsc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const XL_EMU = 9525;   // 1px = 9525 EMU (그림 위치)
 function xlColor(c) {
   const m = String(c || '').match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/);
@@ -253,92 +268,4 @@ async function exportCard() {
   const sheets = [];
   ids.forEach(id => { sheets.push([`${id}집계`, docCardSummary(ym, id)], [`법인카드_${id}`, docCardDetail(ym, id)]); if (claimOn()) sheets.push([`청구_${id}`, cardClaimSheet(ym, id)]); });
   await saveXl(sheets, fname(cardCalView() ? '법인카드 사용내역(1일~말일)' : '법인카드 정산'));
-}
-/* 전도금: 청구서 · 지출결의서 · 집행내역 (회사 정산 파일 시트 이름) */
-async function exportCash() {
-  const ym = state.ym, { no, date } = docInfo('cash');
-  await saveXl([['전도금 청구서', docCashClaim(ym, no, date)], ['전도금 지출결의서', cashExpDoc(ym, date)], ['전도금지출내역', docCashList(ym)]], fname('전도금 정산'));
-}
-/* 식대·출근부: 구분별 출근부(요일 줄·주말 빨간 글씨) · 식대내역 · 결제내역 · 캐터링 · 인건비 반영 요약 */
-async function exportMeal(only) {   // only = 'cater' → 캐터링 주문대장 시트만
-  const ym = state.ym, n = daysIn(ym), att = attOf(ym), md = mealData(ym), staff = workStaff();
-  const days = Array.from({ length: n }, (_, i) => i + 1), wk = d => weekday(ym, d), hol = d => (wk(d) === 0 || wk(d) === 6 ? 'c red' : 'c');
-  const grp = (list, k) => list.filter(s => staffGroup(s) === k);
-  const S = site().name;
-  const attSheet = (list, label) => xtHtml({ title: `${S}현장 출근부 (${monthNo(ym)}월) — ${label}`, land: true, widths: [62, 58, 40, ...days.map(() => 24), 34],
-    head: [[{ t: '구분', rs: 2 }, { t: '성명', rs: 2 }, { t: '직책', rs: 2 }, ...days.map(d => ({ t: d, c: hol(d) })), { t: '계', rs: 2 }], days.map(d => ({ t: WEEK[wk(d)], c: hol(d) }))],
-    rows: [...list.map(s => [s.team || '', { t: s.name, c: 'c' }, s.title || '', ...days.map(d => ({ t: String((att[s.id] || {})[d] ?? ''), c: hol(d) })), attCount(att[s.id])]),
-      ['합계', '', '', ...days.map(d => ({ t: sum(list, s => (attValue((att[s.id] || {})[d]) > 0 ? 1 : 0)) || '', c: 'c' })), sum(list, s => attCount(att[s.id]))]] });
-  const mealSheet = (list, label) => xtHtml({ title: `${S}현장 식대내역 (${monthNo(ym)}월) — ${label}`, land: true, widths: [62, 58, ...days.map(() => 44), 66, 36],
-    head: [['구분', '성명', ...days.map(d => ({ t: d, c: hol(d) })), '계', '횟수']],
-    rows: [...list.map(s => [s.team || '', { t: s.name, c: 'c' }, ...days.map(d => Math.round(md.per[s.name][d] || 0) || ''), Math.round(sum(Object.values(md.per[s.name]))), sum(Object.values(md.cnt[s.name]))]),
-      ['소계', '', ...days.map(d => Math.round(sum(list, s => md.per[s.name][d] || 0)) || ''), Math.round(sum(list, s => sum(Object.values(md.per[s.name])))), sum(list, s => sum(Object.values(md.cnt[s.name])))]] });
-  const a5 = [];
-  MEAL_GROUPS.forEach(([k, label]) => {
-    const list = grp(md.staff, k); if (!list.length) return;
-    list.forEach(s => a5.push([label, s.team || '', { t: s.name, c: 'c' }, s.title || '', attCount(att[s.id]), sum(Object.values(md.cnt[s.name])), Math.round(sum(Object.values(md.per[s.name])))]));
-    a5.push([`${label} 소계`, '', '', '', sum(list, s => attCount(att[s.id])), sum(list, s => sum(Object.values(md.cnt[s.name]))), Math.round(sum(list, s => sum(Object.values(md.per[s.name]))))]);
-  });
-  const tm = att.__time || {}, a6 = [];
-  days.forEach(d => staff.forEach(s => { const v = (att[s.id] || {})[d]; if (v === ATT_PHOTO || v === ATT_MISS) a6.push([{ t: `${ym}-${pad2(d)}`, c: 'c' }, s.team || '', { t: s.name, c: 'c' }, { t: v, c: 'c' }, (tm[s.id] || {})[d] || '']); }));
-  const c = caterOf(ym);
-  const sheets = [['인건비 반영 요약', xtHtml({ title: `${S}현장 ${monthNo(ym)}월 출근·식대 요약`, widths: [90, 80, 64, 56, 64, 64, 100], head: [['소속', '구분', '성명', '직책', '출근일수', '식사횟수', '식대(1인분 합계)']], rows: a5 })]];
-  if (a6.length) sheets.push(['사진대체·체크누락', xtHtml({ title: `${S}현장 ${monthNo(ym)}월 출퇴근 사진대체 · 체크누락`, widths: [84, 80, 64, 70, 200], head: [['일자', '구분', '성명', '내용', '근태기록']], rows: a6 })]);
-  MEAL_GROUPS.forEach(([k, label]) => { const list = grp(staff, k); if (list.length) sheets.push([`출근부(${label})`, attSheet(list, label)]); });
-  MEAL_GROUPS.forEach(([k, label]) => { const list = grp(md.staff, k); if (list.length) sheets.push([`식대내역(${label})`, mealSheet(list, label)]); });
-  sheets.push(['식대 결제내역', xtHtml({ title: `${S}현장 ${monthNo(ym)}월 식대 결제내역`, land: true, widths: [80, 80, 160, 76, 300, 40, 64, 160], head: [['일자', '결제', '가맹점', '금액', '사용내역', '인원', '1인분', '인식된 직원']],
-    rows: [...md.parsed.map(({ t, p, share }) => [{ t: t.date, c: 'c' }, { t: t.src === 'card' ? '카드 ' + t.card : '전도금', c: 'c' }, t.merchant, t.amount, t.memo, p.count, Math.round(share), p.matched.join(', ')]), ['합계', '', '', sum(md.parsed, x => x.t.amount), '', '', '', '']] })]);
-  // 카드별 식대 시트 (본사가 보던 모양 · 시트 이름 = 카드 뒤 4자리): 법인카드(카드번호) · 정산기간 · 월 일 | 현장명 | 현장카드 | 업체명 | 분류 | 사용자 | 금액 → 합계
-  const yy = ym.slice(2, 4), mm = ym.slice(5, 7), period = `정산기간 : '${yy}.${mm}.01.~'${yy}.${mm}.${pad2(n)}.`;
-  const byCard = new Map(); md.parsed.filter(({ t }) => t.src === 'card').forEach(x => { const k = x.t.card || '카드'; if (!byCard.has(k)) byCard.set(k, []); byCard.get(k).push(x.t); });
-  [...byCard.entries()].sort((a, b) => String(a[0]).localeCompare(String(b[0]))).forEach(([card, list]) => {
-    list.sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
-    const split = m => { const s2 = String(m || ''), i = s2.indexOf('/'); return i < 0 ? ['', s2] : [s2.slice(0, i).trim(), s2.slice(i + 1).trim()]; };   // "중식/홍길동,김철수" → 분류 · 사용자
-    sheets.push([String(card), xtHtml({ title: `법인카드(${card})`, sub: period, widths: [70, 70, 56, 150, 50, 220, 80], head: [['월 일', '현장명', '현장카드', '업체명', '분류', '사용자', '금액']],
-      rows: [...list.map(t => { const [k, u] = split(t.memo); return [{ t: `${t.date.slice(5, 7)}월 ${t.date.slice(8, 10)}일`, c: 'c' }, { t: S, c: 'c' }, { t: card, c: 'c' }, t.merchant || '', { t: k, c: 'c' }, u, toNum(t.amount)]; }), ['합계', '', '', '', '', '', sum(list, t => toNum(t.amount))]] })]);
-  });
-  // 캐터링취식 (회사 주문대장 모양): 일자 | 출근예정인원 소속별·계 | 실제출근인원 소속별·계 | 중식 수량·단가·금액 | 간식 수량·단가·금액 | 누계 | 비고 → 계·부가세·합계
-  const CP = caterPeople(ym), cc = CP.cols, segs = caterSegs(c), segAmt = segs.map(() => 0);   // 날마다 그날 업체 단가 (달 중간 업체 변경)
-  let acc2 = 0, aL = 0, aS = 0;
-  const cRows = days.map(d => { const r = c.days[d] || {}, p = CP.days[d], l = toNum(r.l), s2 = toNum(r.s), g = caterSegAt(segs, d), lp = g.lunchPrice, sp = g.snackPrice;
-    acc2 += l * lp + s2 * sp; aL += l * lp; aS += s2 * sp; segAmt[segs.indexOf(g)] += l * lp + s2 * sp;
-    const note = [segs.length > 1 && g !== segs[0] && d === g.from ? `${g.name || '업체 변경'}부터` : '', r.note || ''].filter(Boolean).join(' · ');
-    return [{ t: `${monthNo(ym)}/${d}(${WEEK[wk(d)]})`, c: hol(d) }, ...cc.map(x => p.plan[x.l] || ''), p.planSum || '', ...cc.map(x => p.act[x.l] || ''), p.actSum || '', l || '', l ? lp : '', l * lp || '', s2 || '', s2 ? sp : '', s2 * sp || '', acc2 || '', note]; });
-  const cs = f => cc.map(x => sum(days, d => CP.days[d][f][x.l] || 0) || '');
-  const anyVat = segs.some(g => g.vatEx), vat2 = segs.reduce((a, g, k) => a + (g.vatEx ? Math.round(segAmt[k] * 0.1) : 0), 0);
-  const tL = sum(days, d => toNum((c.days[d] || {}).l)), tS = sum(days, d => toNum((c.days[d] || {}).s)), blank = Array(cc.length * 2 + 2).fill('');
-  const cTot = [['계', ...cs('plan'), sum(days, d => CP.days[d].planSum) || '', ...cs('act'), sum(days, d => CP.days[d].actSum) || '', tL, '', aL, tS, '', aS, acc2, ''],
-    ...(anyVat ? [['부가세', ...blank, '', '', '', '', '', '', vat2, ''], ['합계', ...blank, '', '', '', '', '', '', acc2 + vat2, '']] : [])];
-  const segTxt = segs.map(g => `${segs.length > 1 ? `${g.from}일~ ` : ''}${g.name ? `${g.name} ` : ''}중식 ${fmt(g.lunchPrice)}원 · 간식 ${fmt(g.snackPrice)}원 (VAT ${g.vatEx ? '별도' : '포함'})`).join(' / ');
-  const caterSheet = ['캐터링', xtHtml({ title: `${S}현장 캐터링 주문대장 (${ymLabel(ym)})`, sub: segTxt, land: true,
-    widths: [62, ...cc.map(() => 34), 36, ...cc.map(() => 34), 36, 40, 50, 70, 40, 50, 70, 80, 120],
-    head: [[{ t: '일자', rs: 2 }, { t: '출근예정인원', cs: cc.length + 1 }, { t: '실제출근인원', cs: cc.length + 1 }, { t: '중식', cs: 3 }, { t: '간식', cs: 3 }, { t: '누계', rs: 2 }, { t: '비고', rs: 2 }],
-      [...cc.map(x => x.l), '계', ...cc.map(x => x.l), '계', '수량', '단가', '금액', '수량', '단가', '금액']],
-    rows: [...cRows, ...cTot] })];
-  if (only === 'cater') { await saveXl([caterSheet], fname('캐터링 주문대장')); return; }   // 캐터링 탭 [엑셀로 저장]
-  sheets.push(caterSheet);
-  await saveXl(sheets, fname('식대내역'));
-}
-/* 월결제: 자금청구서 · 지출결의서 (인쇄 양식) + 결제내역서(현장 시작월부터) · 증빙 체크 */
-async function exportMonthly() {
-  const ym = state.ym, s = site(), { no, date } = docInfo('monthly');
-  let start = s.startYm && s.startYm <= ym ? s.startYm : ym;
-  const months = []; for (let x = start; x <= ym; x = ymAdd(x, 1)) months.push(x);
-  if (months.length > 24) months.splice(0, months.length - 24);
-  const vs = vendorsFor(ym);
-  const showSh = months.some(x => Math.round(monthlyTotals(db.cur, x).sh || 0));   // 기간 내 시행사 청구가 없으면 시행사 칸 빼기
-  const sub = showSh ? ['유성', '시행사', '합계'] : ['유성'];   // 시행사 없으면 유성 = 합계라 한 칸만
-  const head = showSh ? [[{ t: '번호', rs: 2 }, { t: '과목', rs: 2 }, { t: '업체명', rs: 2 }, { t: '거래내역', rs: 2 }, ...months.map(x => ({ t: `${monthNo(x)}월 집행`, cs: sub.length })), { t: '사용기간/비고', rs: 2 }, { t: '참조문서', rs: 2 }], months.flatMap(() => sub)]
-    : [['번호', '과목', '업체명', '거래내역', ...months.map(x => `${monthNo(x)}월 집행`), '사용기간/비고', '참조문서']];   // 시행사 없으면 한 줄 머리 (달 이름만)
-  const rows = vs.map((v, i) => {
-    const row = [{ t: i + 1, c: 'c' }, { t: v.subject || '', c: 'c' }, v.name, v.desc || ''];
-    months.forEach(x => { const r = ((db.monthly[db.cur] || {})[x] || { rows: {} }).rows[v.id] || {}; row.push(toNum(r.ys) || '-', ...(showSh ? [toNum(r.sh) || '-', toNum(r.ys) + toNum(r.sh) || '-'] : [])); });
-    row.push(mPeriod(db.cur, ym, v.id), v.ref || '');
-    return row;
-  });
-  const tot = [{ t: '합계', cs: 4, c: 'c' }]; months.forEach(x => { const t = monthlyTotals(db.cur, x); tot.push(t.ys, ...(showSh ? [t.sh, t.total] : [])); }); tot.push('', ''); rows.push(tot);
-  const mo = monthOf(db.cur, ym), ck = vs.filter(v => mTot(mo.rows[v.id])).map(v => { const r = mo.rows[v.id] || {}; return [v.name, v.desc || '', ...MCK.map(([k]) => ({ t: ({ ok: '받음', miss: '누락', na: '-' })[mckVal(v, r, k)], c: mckVal(v, r, k) === 'miss' ? 'c red' : 'c' })), r.endDate || '', mNote(r)]; });
-  await saveXl([['자금청구서', docFundClaim(ym, no, date)], ['지출결의서', monthlyExpDoc(ym, date)],
-    ['결제내역서', xtHtml({ title: `${s.name}현장 월결제 결제내역서`, land: months.length > 2, widths: [36, 76, 120, 170, ...months.flatMap(() => showSh ? [80, 80, 84] : [90]), 150, 150], head, rows })],
-    ['증빙 체크', xtHtml({ title: `${s.name}현장 ${monthNo(ym)}월 월결제 증빙 체크`, widths: [120, 170, ...MCK.map(() => 70), 90, 280], head: [['업체명', '거래내역', ...MCK.map(x => x[1]), '반납·해지일', '비고 (대수·인원 · 변동 사유)']], rows: ck })]], fname('월결제'));
 }

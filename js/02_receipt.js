@@ -356,7 +356,7 @@ async function buildReceiptBook(src, list, opt) {
   if (isCard) {   // 카드마다: 집계표 → 사용내역서 → 영수증
     const ids = [...new Set(pages.map(p => p.card))];
     html = ids.map(id => (opt.docs ? docCardSummary(ym, id) + docCardDetail(ym, id) : '') + pages.filter(p => p.card === id).map(pageHtml).join('')).join('');
-  } else html = (opt.docs ? docCashList(ym) : '') + pages.map(pageHtml).join('');
+  } else html = pages.map(pageHtml).join('');
   closeModal(); render();
   printDocs([html]);
   toast(`증빙철 ${pages.length}장을 만들었습니다 (영수증 ${pieces.filter(x => !x.empty).length}장${pieces.some(x => x.wide) ? ` · 긴 영수증 ${pieces.filter(x => x.wide).length}장은 가로로` : ''} · 사진 없는 내역 ${pieces.filter(x => x.empty).length}건)${skipped ? ` · 읽을 수 없는 파일 ${skipped}개는 붙임 칸으로 인쇄` : ''}${bad ? ` · ${rcWarnText(bad)}` : ''}`);
