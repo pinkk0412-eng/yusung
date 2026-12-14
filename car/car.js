@@ -5,7 +5,7 @@
  * 한 번 운행 = [출발] 사진·키로수 보내기 → [도착] 사진·키로수 보내기 (같은 운행 id 로 PC 가 한 줄로 합침)
  * 신호가 없으면 휴대폰에 모아 두었다가 앱을 다시 열거나 인터넷이 연결되면 다시 보냄. */
 'use strict';
-const C_VER = '2026.12.10c';
+const C_VER = '2026.12.10d';
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad2 = n => String(n).padStart(2, '0');
@@ -47,6 +47,18 @@ function setCfg(k) {
   cfg = k; TOK = null; lsSet('ysc.cfg', k); S.linkBad = false; lsSet('ysc.bad', false);
   if (!k.c.some(x => x[0] === me.car) && !/^n:/.test(me.car || '')) { me.car = k.c.length === 1 ? k.c[0][0] : ''; saveMe(); }
   me.extra = me.extra.filter(n => !k.c.some(x => x[1] === n)); saveMe();   // 새 링크에 들어온 차량은 직접 적은 목록에서 뺌
+}
+/* 차량 목록 새로 받기: PC 가 공유폴더 데이터/차량목록.json 에 씀 → 그 파일의 드롭박스 공유 링크로 읽음 (링크를 다시 안 보내도 새 차량이 뜸) */
+const LIST_URL = '';
+async function pullCars() {
+  if (!cfg || !LIST_URL) return;
+  let j; try { const r = await fetch(LIST_URL, { cache: 'no-store' }); if (!r.ok) return; j = await r.json(); } catch (e) { return; }
+  if (!j || !Array.isArray(j.c) || !j.c.length || (cfg.s[0] && j.s !== cfg.s[0][0]) || JSON.stringify(j.c) === JSON.stringify(cfg.c)) return;
+  readForm(); cfg.c = j.c; lsSet('ysc.cfg', cfg);
+  const to = k => { const x = /^n:/.test(k || '') && j.c.find(c => c[1] === k.slice(2)); return x ? x[0] : k; };   // 직접 적은 차량이 목록에 들어왔으면 그 차량으로
+  me.car = to(me.car); me.extra = me.extra.filter(n => !j.c.some(x => x[1] === n)); saveMe();
+  if (trip && trip.key !== to(trip.key)) { trip.key = to(trip.key); saveTrip(); }
+  render();
 }
 const saveMe = () => lsSet('ysc.me', me);
 const saveTrip = () => lsSet('ysc.trip', trip);
@@ -130,12 +142,74 @@ async function prepPhoto(file) {   // JPG 는 원본 그대로 · 그 밖(HEIC �
   } catch (e) { }
   return { blob: file, ext: /png/.test(file.type) ? 'png' : /hei[cf]/i.test(file.type + file.name) ? 'heic' : 'jpg' };
 }
+/* ---------- 사진 맞추기: 엑셀 차량운행기록의 사진 칸 모양 틀 안에서 끌어 옮기기·확대·돌리기 (PC 12_car.js 와 같은 코드) ----------
+ * crop = { r: 돌린 각도(0·90·180·270), x, y, w, h: 돌린 사진 기준 0~1 } — 원본 사진은 그대로 두고 범위만 기억 */
+async function cropSrc(file, r) {   // 사진 → 돌린 캔버스 (긴 변 2000)
+  const bmp = await createImageBitmap(file), sc = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const w = Math.round(bmp.width * sc), h = Math.round(bmp.height * sc), q = r % 180 !== 0, c = document.createElement('canvas');
+  c.width = q ? h : w; c.height = q ? w : h; const x = c.getContext('2d');
+  x.translate(c.width / 2, c.height / 2); x.rotate(r * Math.PI / 180); x.drawImage(bmp, -w / 2, -h / 2, w, h); if (bmp.close) bmp.close();
+  return c;
+}
+const cropCover = (W, H, R) => { const w = Math.min(1, H * R / W), h = Math.min(1, W / R / H); return { x: (1 - w) / 2, y: (1 - h) / 2, w, h }; };   // 틀을 꽉 채우는 가장 큰 범위 (가운데)
+async function cropCanvas(file, crop, w, h) {   // 맞춘 범위 → w×h 캔버스 (범위가 없으면 가운데)
+  const src = await cropSrc(file, (crop && crop.r) || 0), W = src.width, H = src.height, c = crop && crop.w ? crop : cropCover(W, H, w / h), o = document.createElement('canvas');
+  o.width = w; o.height = h; o.getContext('2d').drawImage(src, c.x * W, c.y * H, c.w * W, c.h * H, 0, 0, w, h);
+  return o;
+}
+function cropEditor(cv, file, crop0) {
+  const ed = { r: 0, src: null, z: 1, cx: 0.5, cy: 0.5 };
+  const cover = () => cropCover(ed.src.width, ed.src.height, CROP_R);
+  const rect = () => { const m = cover(), w = m.w / ed.z, h = m.h / ed.z; ed.cx = Math.min(Math.max(ed.cx, w / 2), 1 - w / 2); ed.cy = Math.min(Math.max(ed.cy, h / 2), 1 - h / 2); return { r: ed.r, x: ed.cx - w / 2, y: ed.cy - h / 2, w, h }; };
+  const draw = () => {
+    if (!ed.src) return; const d = window.devicePixelRatio || 1, c = rect(), W = ed.src.width, H = ed.src.height;
+    cv.width = Math.round(cv.clientWidth * d); cv.height = Math.round(cv.clientHeight * d); cv.getContext('2d').drawImage(ed.src, c.x * W, c.y * H, c.w * W, c.h * H, 0, 0, cv.width, cv.height);
+  };
+  const load = async (r, c0) => { ed.r = r; ed.src = await cropSrc(file, r); const m = cover(); if (c0 && c0.w) { ed.z = Math.max(1, m.w / c0.w); ed.cx = c0.x + c0.w / 2; ed.cy = c0.y + c0.h / 2; } else { ed.z = 1; ed.cx = ed.cy = 0.5; } draw(); };
+  const zoom = f => { ed.z = Math.min(8, Math.max(1, ed.z * f)); draw(); };
+  const pts = new Map(); let last = 0;
+  cv.style.touchAction = 'none';
+  cv.onpointerdown = e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); last = 0; };
+  cv.onpointermove = e => {
+    const p = pts.get(e.pointerId); if (!p || !ed.src) return;
+    if (pts.size === 1) { const c = rect(); ed.cx -= (e.clientX - p[0]) / cv.clientWidth * c.w; ed.cy -= (e.clientY - p[1]) / cv.clientHeight * c.h; }
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2) { const [a, b] = [...pts.values()], dd = Math.hypot(a[0] - b[0], a[1] - b[1]); if (last) ed.z = Math.min(8, Math.max(1, ed.z * dd / last)); last = dd; }
+    draw();
+  };
+  cv.onpointerup = cv.onpointercancel = e => { pts.delete(e.pointerId); last = 0; };
+  cv.onwheel = e => { e.preventDefault(); zoom(e.deltaY < 0 ? 1.1 : 1 / 1.1); };
+  return { ready: load((crop0 && crop0.r) || 0, crop0), get: () => (ed.src ? rect() : crop0 || null), rotate: () => load((ed.r + 90) % 360), zoom, reset: () => load(0) };
+}
+const CROP_R = 520 / 247;   // 엑셀 차량운행기록 사진 칸 (가로 520 · 세로 247 픽셀) — PC 12_car.js REC 와 맞춤
+function cropOpen(file, crop0) {   // 전체 화면 편집 → 맞춘 범위 (취소 = null)
+  return new Promise(res => {
+    const ov = document.createElement('div'); ov.className = 'crop-ov';
+    ov.innerHTML = `<div class="crop-t">계기판 숫자가 잘 보이게 맞춰 주세요</div><canvas class="crop-cv"></canvas>
+      <div class="crop-b"><button class="btn" type="button" data-c="rot">⟳ 돌리기</button><button class="btn" type="button" data-c="out">－ 축소</button><button class="btn" type="button" data-c="in">＋ 확대</button></div>
+      <p class="crop-h">끌면 옮겨지고, 두 손가락으로 벌리면 커집니다. 엑셀에는 이 틀 모양 그대로 들어갑니다.</p>
+      <div class="crop-b"><button class="btn" type="button" data-c="no">취소</button><button class="btn pri" type="button" data-c="ok">확인</button></div>`;
+    document.body.appendChild(ov);
+    const ed = cropEditor(ov.querySelector('canvas'), file, crop0);
+    ov.onclick = e => {
+      const b = e.target.closest('[data-c]'); if (!b) return; const c = b.dataset.c;
+      if (c === 'rot') ed.rotate(); else if (c === 'in') ed.zoom(1.25); else if (c === 'out') ed.zoom(0.8);
+      else { const v = c === 'ok' ? ed.get() : null; ov.remove(); res(v); }
+    };
+  });
+}
+async function cropPhoto() {   // 찍은 사진 맞추기 → 미리보기
+  const ph = S.photo; if (!ph) return;
+  const c = await cropOpen(ph.file, ph.crop); if (c) ph.crop = c;
+  try { ph.prev = (await cropCanvas(ph.file, ph.crop, 640, Math.round(640 / CROP_R))).toDataURL('image/jpeg', 0.85); } catch (e) { }
+  render();
+}
 async function takePhoto(file) {
   if (!file) return;
   if (S.photo) URL.revokeObjectURL(S.photo.url);
   const ex = await exifTime(file);
-  S.photo = { file, url: URL.createObjectURL(file), shotAt: ex || stampOf(new Date(file.lastModified || Date.now())), shotSrc: ex ? '사진 촬영 정보' : '파일 시각' };
-  render();
+  S.photo = { file, url: URL.createObjectURL(file), shotAt: ex || stampOf(new Date(file.lastModified || Date.now())), shotSrc: ex ? '사진 촬영 정보' : '파일 시각', crop: null };
+  render(); await cropPhoto();   // 찍자마자 엑셀 칸 모양으로 맞추기
 }
 // 휴대폰에도 저장 (보험): 안드로이드 = 다운로드 폴더(갤러리 "Download") · 아이폰 = 공유 창 → [이미지 저장]
 // 누른 순간에 불러야 함 (브라우저 규칙) → 보내기 단추를 누르자마자 가장 먼저
@@ -182,7 +256,7 @@ async function send(step) {
   try {
     const { blob, ext } = await prepPhoto(ph.file);
     const meta = { v: 1, kind: 'car', l: cfg.l, site: cfg.s[0] ? cfg.s[0][0] : '', step, trip: t.id, car, carName: cname, date: step === 'end' ? ymd(shot) : t.date, time: step === 'end' ? hm(shot) : t.time,
-      driver: t.driver, rider: t.rider, dest: t.dest, work: t.work, km, shotAt: ph.shotAt, shotSrc: ph.shotSrc, at: now.toISOString(), by: me.name, ext };
+      driver: t.driver, rider: t.rider, dest: t.dest, work: t.work, km, shotAt: ph.shotAt, shotSrc: ph.shotSrc, crop: ph.crop || null, at: now.toISOString(), by: me.name, ext };
     await qdb.add({ id, blob, meta });
   } catch (e) { S.busy = false; toast('사진을 저장하지 못했습니다: ' + e.message); render(); return; }
   const log = lsGet('ysc.log', []);
@@ -241,7 +315,7 @@ function nameView() {
   return `<div class="card"><h2>내 이름</h2><p class="muted">운전자 칸에 미리 들어갑니다.</p>
     <input id="nameIn" value="${esc(me.name)}" placeholder="예: 홍길동" autocomplete="name"><button class="btn pri" id="nameBtn" type="button" style="margin-top:10px">저장</button></div>`;
 }
-const shotHtml = () => (S.photo ? `<div class="shot"><img src="${S.photo.url}" alt=""><div>찍은 시각 ${esc(S.photo.shotAt)} <span class="muted">(${esc(S.photo.shotSrc)})</span></div></div>` : '');
+const shotHtml = () => (S.photo ? `<div class="shot"><img src="${S.photo.prev || S.photo.url}" alt="" id="cropBtn" title="눌러서 다시 맞추기"><div>찍은 시각 ${esc(S.photo.shotAt)} <span class="muted">(${esc(S.photo.shotSrc)})</span> · 사진을 누르면 다시 맞춤</div></div>` : '');
 const photoBtns = () => `<button class="btn ${S.photo ? '' : 'big'}" id="camBtn" type="button" style="margin-top:12px">📷 계기판 ${S.photo ? '다시 찍기' : '사진 찍기'}</button>${shotHtml()}
   <button class="lnk" id="picBtn" type="button">사진첩에서 고르기</button>`;
 const keepBox = () => `<label class="chk"><input type="checkbox" id="keepIn" ${me.keep ? 'checked' : ''}> 보낼 때 이 휴대폰에도 사진 저장${IS_IOS ? ' (공유 창에서 [이미지 저장])' : ''}</label>`;
@@ -291,6 +365,7 @@ function bind() {
   on('nameBtn', () => { const v = $('#nameIn').value.trim(); if (v.length < 2) { toast('이름을 적어 주세요.'); return; } me.name = v; saveMe(); S.page = 'main'; render(); toast('저장했습니다.'); });
   on('backBtn', () => { S.page = 'main'; render(); });
   on('camBtn', () => { readForm(); const i = $('#camIn'); i.value = ''; i.click(); });
+  on('cropBtn', () => { readForm(); cropPhoto(); });
   on('picBtn', () => { readForm(); const i = $('#picIn'); i.value = ''; i.click(); });
   on('sendBtn', () => send(curMode()));
   on('modeS', () => { readForm(); S.mode = 'start'; S.f.km = ''; render(); });
@@ -305,5 +380,5 @@ $('#menuBtn').onclick = () => { readForm(); S.page = S.page === 'set' ? 'main' :
 $('#camIn').onchange = e => takePhoto(e.target.files[0]);
 $('#picIn').onchange = e => takePhoto(e.target.files[0]);
 window.addEventListener('online', () => flushQ());
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') flushQ(); });
-adoptHash(); render(); flushQ();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { flushQ(); pullCars(); } });
+adoptHash(); render(); flushQ(); pullCars();

@@ -38,6 +38,8 @@ input.km{font-size:22px;font-weight:700;letter-spacing:.5px}
 .shot div{padding:6px 10px;font-size:13px;color:var(--muted);background:#fff}
 .sum{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;font-size:15px}
 .seg{display:flex;gap:8px;margin-bottom:12px}.seg .btn{min-height:48px;font-size:17px;font-weight:700}
+.crop-ov{position:fixed;inset:0;z-index:60;background:#111;display:flex;flex-direction:column;gap:10px;padding:16px;overflow:auto}.crop-t{color:#fff;font-weight:700;font-size:17px}.crop-cv{width:100%;aspect-ratio:520/247;border:2px solid #fff;border-radius:6px;background:#000;touch-action:none}.crop-b{display:flex;gap:8px}.crop-h{color:#cfd5de;font-size:14px;margin:0}
+.shot img#cropBtn{max-height:none;aspect-ratio:auto;cursor:pointer}
 .sum b{color:var(--muted);font-weight:600}
 .dist{font-size:15px;color:var(--accent);font-weight:700;margin-top:6px}
 .muted{color:var(--muted);font-size:14px}
@@ -58,6 +60,6 @@ input.km{font-size:22px;font-weight:700;letter-spacing:.5px}
 <main id="app"><p class="muted">불러오는 중…</p></main>
 <input type="file" id="camIn" accept="image/*" capture="environment" class="hide">
 <input type="file" id="picIn" accept="image/*" class="hide">
-<script src="car.js?v=2026.12.10c"></script>
+<script src="car.js?v=2026.12.10d"></script>
 </body>
 </html>
